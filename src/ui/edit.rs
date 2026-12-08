@@ -228,6 +228,10 @@ impl<'a> RecordingBuffer<'a> {
         std::mem::take(&mut self.edits)
     }
 
+    pub fn replace_char_range(&mut self, chars: Range<usize>, text: &str) -> usize {
+        self.replace(chars, text, false)
+    }
+
     fn replace(&mut self, chars: Range<usize>, text: &str, replacement: bool) -> usize {
         let chars = chars.start.min(self.index.chars)..chars.end.min(self.index.chars);
         assert!(chars.start <= chars.end);

@@ -183,6 +183,13 @@ saved with the session; double-click the divider to return to 50/50. Both panes
 retain a usable width when resizing the window. The toolbar theme toggle preserves
 your editor/preview font sizes; the header no longer displays the theme name.
 
+In Edit or Split, select text and right-click in the editor. **Copy** copies the
+selected Markdown as written; **Copy as Plain Text** copies its visible text.
+Use **Bold**, **Italic**, **Strikethrough**, or **Inline Code** to format the
+selection. **Heading** offers levels 1–6 and applies to the selected lines or,
+with no selection, the right-clicked line. Formatting edits the Markdown source
+and can be undone with the editor's normal Undo shortcut.
+
 Native file/folder dialogs are owned by the app window. Windows lets the Shell
 choose its starting directory rather than passing stored canonical/verbatim paths.
 Picker failures are shown explicitly; cancellation leaves the current note and

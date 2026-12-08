@@ -46,7 +46,7 @@ pub(super) enum PreviewSegmentKind {
     Mermaid(String),
 }
 
-fn parser_options() -> Options {
+pub(super) fn parser_options() -> Options {
     // Match egui_commonmark 0.23's parser options exactly.
     Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS

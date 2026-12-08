@@ -14,6 +14,7 @@ mod chrome_tests;
 mod desktop_controls_tests;
 mod edit;
 mod editor_layout;
+mod editor_menu;
 use edit::{LineMetadataCache, RecordingBuffer};
 #[cfg(not(target_arch = "wasm32"))]
 mod persistence;
@@ -837,17 +838,19 @@ impl VelocimdApp {
             &mut self.line_metadata.metadata,
             &epoch,
         );
-        let text_output = ui
+        let mut text_output = ui
             .scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(text_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
-                    egui::TextEdit::multiline(&mut buffer)
+                    let id = ui.make_persistent_id(egui::Id::new(("document_editor", document.id)));
+                    let selection = editor_menu::selection_before_secondary_press(ui, id);
+                    let mut output = egui::TextEdit::multiline(&mut buffer)
                         .font(egui::TextStyle::Monospace)
                         .desired_width(f32::INFINITY)
                         .desired_rows(visible_rows)
-                        .id_salt(("document_editor", document.id))
+                        .id(id)
                         .frame(
                             egui::Frame::new()
                                 .fill(egui::Color32::TRANSPARENT)
@@ -856,15 +859,17 @@ impl VelocimdApp {
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .min_size(text_rect.size())
-                        .show(ui)
+                        .show(ui);
+                    editor_menu::restore_selection(&mut output, selection);
+                    output
                 },
             )
             .inner;
+        editor_menu::show(&mut text_output, &mut buffer);
         let edits = buffer.finish();
         let changed = text_output.response.changed() || !edits.is_empty();
-        // TextEdit can perform several deletes/inserts (or an undo replacement)
-        // before returning. Publish the index and preview as one revision only
-        // after every mutation has been captured in its original order.
+        // Publish widget and menu mutations as one revision, in occurrence order.
+        // If the menu edited after layout, its newer epoch forces a fresh galley.
         if changed {
             let before = document.revision;
             document.mark_changed();
