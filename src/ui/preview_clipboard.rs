@@ -125,40 +125,37 @@ impl PreviewClipboard {
         }
         if let Some(menu) = &self.menu {
             let mut open = true;
-            egui::Popup::new(
-                ui.id().with("preview-copy"),
-                ctx.clone(),
-                menu.at,
-                ui.layer_id(),
-            )
-            .kind(egui::PopupKind::Menu)
-            .layout(egui::Layout::top_down_justified(egui::Align::Min))
-            .open_bool(&mut open)
-            .close_behavior(if opening.is_some() {
-                egui::PopupCloseBehavior::IgnoreClicks
-            } else {
-                egui::PopupCloseBehavior::CloseOnClickOutside
-            })
-            .show(|menu_ui| {
-                let enabled = menu.text.is_some();
-                let copy = menu_ui
-                    .add_enabled(enabled, egui::Button::new("Copy"))
-                    .clicked();
-                let plain = menu_ui
-                    .add_enabled(enabled, egui::Button::new("Copy as Plain Text"))
-                    .clicked();
-                if let Some(text) = menu.text.as_deref()
-                    && (copy || plain)
-                {
-                    let value = if copy {
-                        markdown_selection(source, text).unwrap_or(text)
-                    } else {
-                        text
-                    };
-                    menu_ui.copy_text(value.to_owned());
-                    menu_ui.close();
-                }
-            });
+            // Share the editor's menu preset; only anchoring and opening are viewer-specific.
+            egui::Popup::context_menu(&ui.response())
+                .id(ui.id().with("preview-copy"))
+                .at_position(menu.at)
+                .open_bool(&mut open)
+                .close_behavior(if opening.is_some() {
+                    egui::PopupCloseBehavior::IgnoreClicks
+                } else {
+                    egui::PopupCloseBehavior::CloseOnClickOutside
+                })
+                .show(|menu_ui| {
+                    let (copy, plain) = menu_ui
+                        .add_enabled_ui(menu.text.is_some(), |ui| {
+                            (
+                                ui.button("Copy").clicked(),
+                                ui.button("Copy as Plain Text").clicked(),
+                            )
+                        })
+                        .inner;
+                    if let Some(text) = menu.text.as_deref()
+                        && (copy || plain)
+                    {
+                        let value = if copy {
+                            markdown_selection(source, text).unwrap_or(text)
+                        } else {
+                            text
+                        };
+                        menu_ui.copy_text(value.to_owned());
+                        menu_ui.close();
+                    }
+                });
             if !open {
                 self.menu = None;
             }
