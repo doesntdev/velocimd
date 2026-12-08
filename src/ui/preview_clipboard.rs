@@ -206,16 +206,14 @@ fn markdown_selection<'a>(source: &'a str, selection: &str) -> Option<&'a str> {
                     shown.push_str("\n\n");
                 }
             }
-            Event::Text(text) | Event::Code(text) => {
-                if !text.is_empty() {
-                    let start = shown.len();
-                    shown.push_str(&text);
-                    runs.push(SourceSpan {
-                        shown: start..shown.len(),
-                        exact: source.get(span.clone()) == Some(text.as_ref()),
-                        source: span,
-                    });
-                }
+            Event::Text(text) | Event::Code(text) if !text.is_empty() => {
+                let start = shown.len();
+                shown.push_str(&text);
+                runs.push(SourceSpan {
+                    shown: start..shown.len(),
+                    exact: source.get(span.clone()) == Some(text.as_ref()),
+                    source: span,
+                });
             }
             Event::SoftBreak => shown.push(' '),
             Event::HardBreak => shown.push('\n'),

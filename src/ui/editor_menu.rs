@@ -434,10 +434,8 @@ pub(super) fn plain_text(markdown: &str) -> String {
                 | TagEnd::CodeBlock
                 | TagEnd::DefinitionListTitle
                 | TagEnd::DefinitionListDefinition,
-            ) => {
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
+            ) if !out.ends_with('\n') => {
+                out.push('\n');
             }
             _ => {}
         }
