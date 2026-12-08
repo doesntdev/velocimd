@@ -244,7 +244,17 @@ fn right_click_heading_one_formats_only_the_dragged_selection() {
     let source = "Before café after";
     let mut editor = Editor::new(source);
     let pos = editor.drag_select(source, 7..11);
-    editor.choose_menu_item(pos, "Heading 1");
+    editor.click(pos, egui::PointerButton::Secondary);
+    let menu = editor.render(vec![]);
+    assert!(
+        menu.shapes
+            .iter()
+            .all(|shape| text_shape(&shape.shape, "Heading 1").is_none())
+    );
+    let heading = editor.menu_item_position("Heading");
+    editor.render(vec![egui::Event::PointerMoved(heading)]);
+    let level = editor.menu_item_position("Heading 1");
+    editor.click(level, egui::PointerButton::Primary);
     assert_eq!(editor.content(), "Before \n# café\n after");
     editor.command_key(egui::Key::Z);
     assert_eq!(editor.content(), source);

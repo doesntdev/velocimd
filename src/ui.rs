@@ -69,6 +69,7 @@ enum PreviewSyncAnchor {
 }
 
 mod preview;
+mod preview_clipboard;
 pub use preview::PreviewRenderer;
 #[cfg(test)]
 use preview::{PREVIEW_BLOCK_WORK, PreviewSegmentKind, split_preview_segments};
@@ -126,6 +127,7 @@ impl FolderEntryCache {
 pub struct VelocimdApp {
     state: AppState,
     preview_renderer: PreviewRenderer,
+    preview_clipboard: preview_clipboard::PreviewClipboard,
     line_metadata: LineMetadataCache,
     editor_layout: EditorLayoutCache,
     #[cfg(not(target_arch = "wasm32"))]
@@ -214,6 +216,7 @@ impl VelocimdApp {
         Self {
             state,
             preview_renderer: PreviewRenderer::default(),
+            preview_clipboard: preview_clipboard::PreviewClipboard::default(),
             line_metadata: LineMetadataCache::default(),
             editor_layout: EditorLayoutCache::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1023,6 +1026,7 @@ impl VelocimdApp {
     fn preview_pane(&mut self, ui: &mut egui::Ui, sync_scroll: bool) {
         let tokens = self.tokens();
         let Some(document) = self.state.active_document() else {
+            self.preview_clipboard = Default::default();
             ui.label("No document open.");
             return;
         };
@@ -1041,18 +1045,22 @@ impl VelocimdApp {
             .max_width(viewport_size.x)
             .max_height(viewport_size.y)
             .auto_shrink([false, false]);
-        let output = scroll_area
-            .content_margin(egui::Margin::same(PANE_SCROLL_MARGIN))
-            .show(ui, |ui| {
-                ui.set_min_height(min_height);
-                self.preview_renderer.show_document(
-                    ui,
-                    doc_id,
-                    revision,
-                    &document.content,
-                    tokens,
-                    sync_target,
-                )
+        let output = self
+            .preview_clipboard
+            .show(ui, (doc_id, revision), &document.content, |ui| {
+                scroll_area
+                    .content_margin(egui::Margin::same(PANE_SCROLL_MARGIN))
+                    .show(ui, |ui| {
+                        ui.set_min_height(min_height);
+                        self.preview_renderer.show_document(
+                            ui,
+                            doc_id,
+                            revision,
+                            &document.content,
+                            tokens,
+                            sync_target,
+                        )
+                    })
             });
         self.ui_probe
             .region("preview", output.inner.rect.intersect(output.inner_rect));
@@ -1121,6 +1129,7 @@ impl VelocimdApp {
             egui::Layout::top_down(egui::Align::Min),
             |ui| match self.state.mode {
                 EditorMode::Edit => {
+                    self.preview_clipboard = Default::default();
                     self.editor_pane(ui, ctx, true);
                 }
                 EditorMode::Preview => {

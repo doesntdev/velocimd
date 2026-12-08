@@ -128,12 +128,6 @@ pub(super) fn show(output: &mut TextEditOutput, buffer: &mut RecordingBuffer<'_>
                     );
                 }
             });
-            menu_item(
-                ui,
-                "Heading 1",
-                Action::Format(Format::Heading(1)),
-                &mut action,
-            );
             ui.menu_button("Heading", |ui| {
                 for level in 1..=6 {
                     menu_item(
@@ -416,7 +410,7 @@ fn headings(
     out
 }
 
-fn plain_text(markdown: &str) -> String {
+pub(super) fn plain_text(markdown: &str) -> String {
     let mut out = String::new();
     for event in Parser::new_ext(markdown, parser_options()) {
         match event {
