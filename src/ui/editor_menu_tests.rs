@@ -221,6 +221,13 @@ fn right_click_copy_uses_the_highlight_without_editing_the_document() {
         assert!(output.platform_output.commands.iter().any(|command| {
             matches!(command, egui::OutputCommand::CopyText(text) if text == expected)
         }));
+        // Publish the closed popup frame before clicking again. egui hit-tests
+        // against the previous pass, which still holds the popup on release.
+        let closed = editor.render(vec![]);
+        assert!(closed.shapes.iter().all(|shape| {
+            text_shape(&shape.shape, "Copy").is_none()
+                && text_shape(&shape.shape, "Copy as Plain Text").is_none()
+        }));
     }
     assert_eq!(editor.content(), "**café**");
     assert!(editor.app.autosave_due.is_none());
