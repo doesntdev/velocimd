@@ -128,6 +128,12 @@ pub(super) fn show(output: &mut TextEditOutput, buffer: &mut RecordingBuffer<'_>
                     );
                 }
             });
+            menu_item(
+                ui,
+                "Heading 1",
+                Action::Format(Format::Heading(1)),
+                &mut action,
+            );
             ui.menu_button("Heading", |ui| {
                 for level in 1..=6 {
                     menu_item(
@@ -220,17 +226,37 @@ impl Format {
             }
             Self::Heading(level) => {
                 let caret_only = chars.is_empty();
-                let start = source[..bytes.start].rfind('\n').map_or(0, |i| i + 1);
-                let last = if !bytes.is_empty() && source.as_bytes()[bytes.end - 1] == b'\n' {
-                    bytes.end - 1 // A selection ending at column 1 excludes that next line.
-                } else {
-                    bytes.end
-                };
-                let end = source[last..].find('\n').map_or(source.len(), |i| last + i);
-                chars.start -= source[start..bytes.start].chars().count();
-                chars.end = chars.start + source[start..end].chars().count();
-                bytes = start..end;
-                headings(&source[bytes.clone()], level, caret_only, start == 0)
+                if !caret_only && source[bytes.clone()].trim().is_empty() {
+                    return None;
+                }
+
+                let line_start = source[..bytes.start].rfind('\n').map_or(0, |i| i + 1);
+                let before = &source[line_start..bytes.start];
+                if caret_only || is_heading_prefix(before, line_start == 0) {
+                    chars.start -= before.chars().count();
+                    bytes.start = line_start;
+                }
+                if caret_only {
+                    let end = source[bytes.end..]
+                        .find('\n')
+                        .map_or(source.len(), |i| bytes.end + i);
+                    chars.end += source[bytes.end..end].chars().count();
+                    bytes.end = end;
+                }
+
+                let selected = &source[bytes.clone()];
+                let starts_line = bytes.start == line_start;
+                let mut out = headings(selected, level, caret_only, bytes.start == 0, starts_line);
+                // ATX headings must start a line. Separate partial selections without
+                // rewriting the unselected prose or changing the note's line endings.
+                if !starts_line && !selected.starts_with(['\n', '\r']) {
+                    out.insert_str(0, line_ending_at(source, bytes.start));
+                }
+                let after = source[bytes.end..].split('\n').next().unwrap_or_default();
+                if !selected.ends_with('\n') && !after.trim().is_empty() {
+                    out.push_str(line_ending_at(source, bytes.end));
+                }
+                out
             }
         };
         (source[bytes] != replacement).then_some(Edit { chars, replacement })
@@ -299,7 +325,49 @@ impl Inline {
     }
 }
 
-fn headings(lines: &str, level: u8, caret_only: bool, file_start: bool) -> String {
+fn line_ending_at(source: &str, offset: usize) -> &'static str {
+    let newline = source[offset..]
+        .find('\n')
+        .map(|i| offset + i)
+        .or_else(|| source[..offset].rfind('\n'));
+    if newline.is_some_and(|i| source[..i].ends_with('\r')) {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+fn is_heading_prefix(before: &str, file_start: bool) -> bool {
+    let before = if file_start {
+        before.strip_prefix('\u{feff}').unwrap_or(before)
+    } else {
+        before
+    };
+    if before.trim_matches([' ', '\t']).is_empty() {
+        return true;
+    }
+    let body = before.trim_start_matches(' ');
+    before.len() - body.len() <= 3
+        && heading_marker_len(body).is_some_and(|n| {
+            // Include the existing marker when only the heading text was highlighted.
+            !body[n..].is_empty() && body[n..].trim_matches([' ', '\t']).is_empty()
+        })
+}
+
+fn heading_marker_len(body: &str) -> Option<usize> {
+    let hashes = body.bytes().take_while(|&b| b == b'#').count();
+    let rest = &body[hashes..];
+    ((1..=6).contains(&hashes) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+        .then_some(hashes)
+}
+
+fn headings(
+    lines: &str,
+    level: u8,
+    caret_only: bool,
+    file_start: bool,
+    starts_line: bool,
+) -> String {
     let prefix = "#".repeat(usize::from(level));
     let mut out = String::new();
     for (i, line) in lines.split('\n').enumerate() {
@@ -327,10 +395,11 @@ fn headings(lines: &str, level: u8, caret_only: bool, file_start: bool) -> Strin
             };
             out.push_str(&line[..indent]);
             let body = &line[indent..];
-            let hashes = body.bytes().take_while(|&b| b == b'#').count();
-            let rest = &body[hashes..];
             out.push_str(&prefix);
-            if (1..=6).contains(&hashes) && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+            if (i > 0 || starts_line)
+                && let Some(hashes) = heading_marker_len(body)
+            {
+                let rest = &body[hashes..];
                 if rest.is_empty() {
                     out.push(' ');
                 }

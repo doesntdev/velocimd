@@ -186,9 +186,10 @@ your editor/preview font sizes; the header no longer displays the theme name.
 In Edit or Split, select text and right-click in the editor. **Copy** copies the
 selected Markdown as written; **Copy as Plain Text** copies its visible text.
 Use **Bold**, **Italic**, **Strikethrough**, or **Inline Code** to format the
-selection. **Heading** offers levels 1–6 and applies to the selected lines or,
-with no selection, the right-clicked line. Formatting edits the Markdown source
-and can be undone with the editor's normal Undo shortcut.
+selection. Choose **Heading 1** directly or open **Heading** for levels 1–6.
+A heading starts on its own line, so a partial-line selection is separated from
+the surrounding text. With no selection, the heading applies to the clicked
+line. Formatting edits the Markdown source and can be undone normally.
 
 Native file/folder dialogs are owned by the app window. Windows lets the Shell
 choose its starting directory rather than passing stored canonical/verbatim paths.

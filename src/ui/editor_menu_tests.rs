@@ -63,6 +63,17 @@ fn all_heading_levels_produce_their_markdown_prefix() {
 }
 
 #[test]
+fn heading_selection_splits_a_line_without_formatting_its_neighbors() {
+    let before = "First\r\nbefore ";
+    let selection = "猫";
+    let start = before.chars().count();
+    let source = format!("{before}{selection} after\r\nLast");
+    let result = formatted(&source, start..start + 1, Format::Heading(1));
+    assert_eq!(result, "First\r\nbefore \r\n# 猫\r\n after\r\nLast");
+    assert!(crate::markdown::render_to_html(&result).contains("<h1>猫</h1>"));
+}
+
+#[test]
 fn plain_text_copy_keeps_visible_labels_without_markdown_syntax() {
     assert_eq!(
         plain_text("### Notes\n\n**café** and [a link](https://example.test), `x`"),
@@ -139,6 +150,35 @@ impl Editor {
         pos
     }
 
+    fn drag_select(&mut self, source: &str, range: Range<usize>) -> egui::Pos2 {
+        let output = self.render(vec![]);
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|shape| text_shape(&shape.shape, source))
+            .expect("editor should render the fixture");
+        let pos = |index| {
+            text.pos
+                + text
+                    .galley
+                    .pos_from_cursor(CCursor::new(index))
+                    .center()
+                    .to_vec2()
+        };
+        let start = pos(range.start);
+        let end = pos(range.end);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.render(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        self.render(vec![egui::Event::PointerMoved(end)]);
+        self.render(vec![button(end, false)]);
+        start.lerp(end, 0.5)
+    }
+
     fn choose_menu_item(&mut self, pos: egui::Pos2, label: &str) -> egui::FullOutput {
         self.click(pos, egui::PointerButton::Secondary);
         let item = self.menu_item_position(label);
@@ -160,11 +200,14 @@ impl Editor {
 }
 
 fn text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+    let text = text_shape(shape, label)?;
+    Some(text.pos + text.galley.rect.center().to_vec2())
+}
+
+fn text_shape<'a>(shape: &'a egui::Shape, label: &str) -> Option<&'a egui::epaint::TextShape> {
     match shape {
-        egui::Shape::Text(text) if text.galley.text() == label => {
-            Some(text.pos + text.galley.rect.center().to_vec2())
-        }
-        egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_center(shape, label)),
+        egui::Shape::Text(text) if text.galley.text() == label => Some(text),
+        egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_shape(shape, label)),
         _ => None,
     }
 }
@@ -194,6 +237,17 @@ fn right_click_bold_edits_the_highlight_and_undo_restores_the_source() {
     assert_eq!(editor.content(), "café 🦀");
     editor.command_key(egui::Key::Y);
     assert_eq!(editor.content(), "**café 🦀**");
+}
+
+#[test]
+fn right_click_heading_one_formats_only_the_dragged_selection() {
+    let source = "Before café after";
+    let mut editor = Editor::new(source);
+    let pos = editor.drag_select(source, 7..11);
+    editor.choose_menu_item(pos, "Heading 1");
+    assert_eq!(editor.content(), "Before \n# café\n after");
+    editor.command_key(egui::Key::Z);
+    assert_eq!(editor.content(), source);
 }
 
 #[test]
