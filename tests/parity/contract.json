@@ -2,9 +2,9 @@
   "schema": 1,
   "name": "shared-egui-editor",
   "reference": {
-    "release": "v0.1.6",
-    "commit": "54df0b5b8da5e04775378fe581f7386cac096241",
-    "nativeBinarySha256": "c7500f48dcdb47fa264b0390b4e326199fca8e16567f64b640e14c9603cc834b",
+    "release": "v0.1.9",
+    "commit": "8da0ac8a3a4e3003b054401f67b9e0a008692820",
+    "nativeBinarySha256": "ce4f562adc4cfe349720ecb2bca8851264e77a1f8c6ef7352daefb0ba7f9d0b9",
     "platform": "linux-x11-software-gl"
   },
   "viewport": { "width": 1280, "height": 800, "scale": 1 },
