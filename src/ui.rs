@@ -5,6 +5,8 @@ use crate::{
     modes::EditorMode,
     theme::{DesignTokens, ThemeConfig},
 };
+#[cfg(not(target_arch = "wasm32"))]
+mod autosave_clock;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod chrome;
@@ -49,6 +51,7 @@ const COMMAND_BAR_HORIZONTAL_PADDING: f32 = 8.0;
 const COMMAND_BAR_VERTICAL_PADDING: f32 = 5.0;
 const COMMAND_BAR_CONTROL_HEIGHT: f32 = 28.0;
 const COMMAND_BAR_HEIGHT: f32 = COMMAND_BAR_CONTROL_HEIGHT + COMMAND_BAR_VERTICAL_PADDING * 2.0;
+#[cfg(target_arch = "wasm32")]
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(450);
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(900);
 #[cfg(not(target_arch = "wasm32"))]
@@ -1466,11 +1469,14 @@ impl VelocimdApp {
     }
 
     fn schedule_autosave(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.schedule_autosave_at(ctx, Instant::now());
         #[cfg(target_arch = "wasm32")]
-        self.persist_state();
-        let due = Instant::now() + AUTOSAVE_DEBOUNCE;
-        self.autosave_due = Some(due);
-        ctx.request_repaint_after(AUTOSAVE_DEBOUNCE);
+        {
+            self.persist_state();
+            self.autosave_due = Some(Instant::now() + AUTOSAVE_DEBOUNCE);
+            ctx.request_repaint_after(AUTOSAVE_DEBOUNCE);
+        }
     }
 }
 

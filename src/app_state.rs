@@ -652,11 +652,19 @@ impl AppState {
     /// The controller should surface these named preparation failures alongside
     /// worker failures. No failed preparation is marked clean or dropped from recovery.
     pub fn prepare_dirty_writes_with_errors(&self) -> (Vec<DocumentWrite>, Vec<String>) {
+        self.prepare_dirty_writes_matching(|_| true)
+    }
+
+    /// Filter before snapshotting the text, while sharing the batch's first-save reservations.
+    pub(crate) fn prepare_dirty_writes_matching(
+        &self,
+        mut eligible: impl FnMut(&Document) -> bool,
+    ) -> (Vec<DocumentWrite>, Vec<String>) {
         let mut writes = Vec::new();
         let mut errors = Vec::new();
         let mut reserved = HashSet::new();
         for (index, document) in self.documents.iter().enumerate() {
-            if !document.dirty && document.path.is_some() {
+            if (!document.dirty && document.path.is_some()) || !eligible(document) {
                 continue;
             }
             match self.prepare_write(index, &reserved) {

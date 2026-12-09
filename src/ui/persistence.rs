@@ -1,10 +1,12 @@
 //! UI integration for one FIFO writer. Frame work only enqueues/drains;
 //! identity-changing explicit commands and shutdown are the blocking barriers.
+use super::autosave_clock::{AutosaveClock, SaveKey};
 use super::*;
 use crate::persistence::{Completion, PersistenceWorker};
 
 #[derive(Default)]
 pub(super) struct UiPersistence {
+    clock: AutosaveClock,
     worker: Option<PersistenceWorker>,
     context: Option<egui::Context>,
     documents_pending: bool,
@@ -18,6 +20,20 @@ pub(super) struct UiPersistence {
 }
 
 impl VelocimdApp {
+    pub(super) fn schedule_autosave_at(&mut self, ctx: &egui::Context, now: Instant) {
+        if let Some(doc) = self.state.active_document() {
+            self.persistence
+                .clock
+                .edited(SaveKey::from(doc), doc.revision, now);
+            self.autosave_due = self.persistence.clock.next_due();
+            if !self.persistence.documents_pending
+                && let Some(due) = self.autosave_due
+            {
+                ctx.request_repaint_after(due.saturating_duration_since(now));
+            }
+        }
+    }
+
     pub(super) fn ensure_persistence_worker(&mut self, ctx: &egui::Context) {
         if self.persistence.worker.is_none() {
             let wake = ctx.clone();
@@ -43,7 +59,19 @@ impl VelocimdApp {
             return;
         }
         self.persistence.resave = false;
-        let (mut writes, mut errors) = self.state.prepare_dirty_writes_with_errors();
+        self.enqueue_ready_writes(None);
+    }
+
+    // A deadline selects only due identities. Explicit saves and shutdown keep
+    // their original all-dirty behavior. In either case snapshot once, when idle.
+    fn enqueue_ready_writes(&mut self, at: Option<Instant>) {
+        debug_assert!(!self.persistence.documents_pending);
+        let clock = &mut self.persistence.clock;
+        clock.retain_live(&self.state.documents);
+        let (mut writes, mut errors) = self
+            .state
+            .prepare_dirty_writes_matching(|doc| clock.begin_attempt(SaveKey::from(doc), at));
+        self.autosave_due = clock.next_due();
         if let Some(id) = self.persistence.manual_pending.take()
             && !writes.iter().any(|write| write.document_id == id)
             && let Some(index) = self
@@ -68,7 +96,10 @@ impl VelocimdApp {
         if writes.is_empty() {
             return;
         }
-        self.autosave_due = None;
+        let tickets: Vec<_> = writes
+            .iter()
+            .filter_map(|w| self.persistence.clock.ticket(w.document_id, w.revision))
+            .collect();
         if self
             .persistence
             .worker
@@ -76,6 +107,9 @@ impl VelocimdApp {
             .is_some_and(|worker| worker.submit_documents(writes))
         {
             self.persistence.documents_pending = true;
+            for (key, revision) in tickets {
+                self.persistence.clock.admitted(key, revision);
+            }
         } else {
             self.persistence.worker_failed = true;
             self.persistence_error("Save worker unavailable; unsaved content retained".into());
@@ -103,7 +137,14 @@ impl VelocimdApp {
                         }
                         let applied = self.state.apply_write_result(&result);
                         match result.result {
-                            Ok(path) if applied => last_saved = Some(path),
+                            Ok(path)
+                                if applied
+                                    && self.state.documents.iter().any(|doc| {
+                                        doc.id == result.request.document_id && !doc.dirty
+                                    }) =>
+                            {
+                                last_saved = Some(path)
+                            }
                             Err(error) => errors.push(error),
                             _ => {}
                         }
@@ -136,17 +177,27 @@ impl VelocimdApp {
     }
 
     pub(super) fn process_deferred_work(&mut self, ctx: &egui::Context) {
+        self.process_deferred_work_at(ctx, Instant::now());
+    }
+
+    fn process_deferred_work_at(&mut self, ctx: &egui::Context, now: Instant) {
         self.ensure_persistence_worker(ctx);
         let completed = self.persistence.worker.as_ref().unwrap().drain();
         self.apply_persistence_completions(completed);
         if !self.persistence.documents_pending && self.persistence.resave {
             self.enqueue_document_writes();
         }
-        let now = Instant::now();
-        if let Some(due) = self.autosave_due {
+        if !self.persistence.documents_pending
+            && let Some(due) = self.autosave_due
+        {
             if now >= due {
-                self.autosave_due = None;
-                self.enqueue_document_writes();
+                self.enqueue_ready_writes(Some(now));
+                // A preparation error can coexist with another tab's future deadline.
+                if !self.persistence.documents_pending
+                    && let Some(next) = self.autosave_due
+                {
+                    ctx.request_repaint_after(next.saturating_duration_since(now));
+                }
             } else {
                 ctx.request_repaint_after(due.duration_since(now));
             }
@@ -274,6 +325,147 @@ mod tests {
     }
 
     #[test]
+    fn speed_save_deadlines_bound_a_continuous_burst_and_restart_after_submission() {
+        let (_temp, mut app, ctx, file) = fixture();
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        for (time, deadline) in [
+            (0, 100),
+            (80, 180),
+            (160, 260),
+            (240, 340),
+            (320, 420),
+            (400, 500),
+            (480, 500),
+        ] {
+            app.state.documents[0].set_content(format!("café 🦀\r\n{time}"));
+            app.schedule_autosave_at(&ctx, ms(time));
+            assert_eq!(app.autosave_due, Some(ms(deadline)), "at {time} ms");
+            app.process_deferred_work_at(&ctx, ms(time));
+            assert!(!app.persistence.documents_pending);
+        }
+        app.process_deferred_work_at(&ctx, ms(499));
+        assert_eq!(fs::read(&file).unwrap(), b"disk");
+        app.process_deferred_work_at(&ctx, ms(500));
+        assert!(app.persistence.documents_pending);
+        app.finish_background_writes();
+        assert_eq!(fs::read(&file).unwrap(), "café 🦀\r\n480".as_bytes());
+        assert!(!app.state.documents[0].dirty);
+        app.state.documents[0].set_content("next window".into());
+        app.schedule_autosave_at(&ctx, ms(501));
+        assert_eq!(app.autosave_due, Some(ms(601)));
+        app.run_command(&ctx, Command::SaveFile);
+        app.finish_background_writes();
+        assert_eq!(fs::read(file).unwrap(), b"next window");
+        assert!(app.autosave_due.is_none());
+    }
+
+    #[test]
+    fn speed_save_deadlines_one_tab_cannot_move_another_tabs_deadline() {
+        let (_temp, mut app, ctx, file) = fixture();
+        let other = file.with_file_name("other.md");
+        fs::write(&other, "untouched").unwrap();
+        app.state
+            .documents
+            .push(Document::from_path(other.clone(), "untouched"));
+        let start = Instant::now();
+        app.state.documents[0].set_content("first edit".into());
+        app.schedule_autosave_at(&ctx, start);
+        app.state.active_document = 1;
+        app.state.documents[1].set_content("second edit".into());
+        app.schedule_autosave_at(&ctx, start + Duration::from_millis(80));
+        app.process_deferred_work_at(&ctx, start + Duration::from_millis(100));
+        app.finish_background_writes();
+        assert_eq!(fs::read(file).unwrap(), b"first edit");
+        assert_eq!(
+            fs::read(&other).unwrap(),
+            b"untouched",
+            "do not admit a different tab early"
+        );
+        app.process_deferred_work_at(&ctx, start + Duration::from_millis(180));
+        app.finish_background_writes();
+        assert_eq!(fs::read(other).unwrap(), b"second edit");
+    }
+
+    #[test]
+    fn speed_save_busy_and_identity_coalesces_to_one_later_exact_first_save() {
+        let (_temp, mut app, ctx, file) = fixture();
+        let folder = file.parent().unwrap();
+        app.state.documents = vec![
+            Document::scratch("Draft.md", "first"),
+            Document::scratch("Draft.md", "second"),
+        ];
+        let start = Instant::now();
+        let ms = |n| start + Duration::from_millis(n);
+        for i in [0, 1] {
+            app.state.active_document = i;
+            app.state.documents[i].mark_changed();
+            app.schedule_autosave_at(&ctx, start);
+        }
+        let release = app.persistence.worker.as_ref().unwrap().hold();
+        app.process_deferred_work_at(&ctx, ms(100));
+        assert!(app.persistence.documents_pending);
+        app.state.active_document = 0;
+        for n in 1..=30 {
+            app.state.documents[0].set_content(format!("edit {n}\r\n🦀"));
+            app.schedule_autosave_at(&ctx, ms(100 + n * 40));
+            app.process_deferred_work_at(&ctx, ms(100 + n * 40));
+        }
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+        release.send(()).unwrap();
+        let first = app.persistence.worker.as_ref().unwrap().flush();
+        assert!(matches!(first.as_slice(), [Completion::Documents(results)] if results.len() == 2));
+        app.apply_persistence_completions(first);
+        let first_path = app.state.documents[0].path.clone().unwrap();
+        let second_path = app.state.documents[1].path.clone().unwrap();
+        assert_ne!(first_path, second_path);
+        assert!(app.state.documents[0].dirty);
+        assert_eq!(fs::read(&first_path).unwrap(), b"first");
+        app.process_deferred_work_at(&ctx, ms(1300));
+        let latest = app.persistence.worker.as_ref().unwrap().flush();
+        // Session checkpoints share the FIFO, but are not document batches.
+        let batches: Vec<_> = latest
+            .iter()
+            .filter_map(|c| match c {
+                Completion::Documents(results) => Some(results.as_slice()),
+                Completion::Session(result) => {
+                    assert!(result.is_ok());
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            matches!(batches.as_slice(), [results] if results.len() == 1 && results[0].request.document_id == app.state.documents[0].id && results[0].request.revision == app.state.documents[0].revision),
+            "actual completions: {latest:?}"
+        );
+        app.apply_persistence_completions(latest);
+        assert_eq!(fs::read(first_path).unwrap(), "edit 30\r\n🦀".as_bytes());
+        assert_eq!(fs::read(second_path).unwrap(), b"second");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
+        assert!(!app.state.documents[0].dirty);
+    }
+
+    #[test]
+    fn speed_save_busy_and_identity_old_deadline_does_not_follow_a_rename_away_and_back() {
+        let (_temp, mut app, ctx, file) = fixture();
+        let start = Instant::now();
+        app.state.documents[0].set_content("unsent old identity".into());
+        app.schedule_autosave_at(&ctx, start);
+        let doc = &mut app.state.documents[0];
+        doc.path = Some(file.with_file_name("elsewhere.md"));
+        doc.mark_identity_changed();
+        doc.path = Some(file.clone());
+        doc.mark_identity_changed();
+        app.process_deferred_work_at(&ctx, start + Duration::from_secs(1));
+        app.finish_background_writes();
+        assert_eq!(fs::read(&file).unwrap(), b"disk");
+        assert!(app.state.documents[0].dirty && app.autosave_due.is_none());
+        app.run_command(&ctx, Command::SaveFile);
+        app.finish_background_writes();
+        assert_eq!(fs::read(file).unwrap(), b"unsent old identity");
+    }
+
+    #[test]
     fn save_is_nonblocking_and_older_completion_keeps_newer_revision_dirty() {
         let (_temp, mut app, ctx, file) = fixture();
         let folder = file.parent().unwrap();
@@ -288,6 +480,12 @@ mod tests {
         app.finish_background_writes();
         assert_eq!(fs::read_to_string(&file).unwrap(), "queued");
         assert!(app.state.documents[0].dirty);
+        assert!(
+            app.status_message
+                .as_deref()
+                .is_none_or(|status| !status.starts_with("Saved ")),
+            "an older successful revision cannot announce the newer edit as saved"
+        );
         assert!(
             Arc::ptr_eq(&listing, &app.folder_entry_cache.entries(folder)),
             "content-only save must keep listing"
