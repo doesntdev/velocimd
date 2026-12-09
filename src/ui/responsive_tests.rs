@@ -126,6 +126,15 @@ fn responsive_split_uses_app_bounds_and_resize_does_not_edit_or_persist() {
             assert!(pane.left() >= 0.0 && pane.right() <= size.x);
             assert!(pane.top() >= 0.0 && pane.bottom() <= size.y);
         }
+        let visible_panes = h.region("editor").union(h.region("preview"));
+        for bar in ["top_bar", "command_bar"] {
+            let chrome = h.region(bar);
+            assert!(
+                (chrome.left() - visible_panes.left()).abs() <= 1.0
+                    && (chrome.right() - visible_panes.right()).abs() <= 1.0,
+                "{bar} at {size:?}: {chrome:?} does not align with {visible_panes:?}"
+            );
+        }
         assert_eq!(serde_json::to_value(&h.app.state).unwrap(), state_before);
         assert!(h.app.state_save_due.is_none() && h.app.autosave_due.is_none());
     }

@@ -726,13 +726,18 @@ impl PreviewRenderer {
         sync_target: Option<PreviewSyncTarget>,
     ) -> egui::Response {
         ui.style_mut().url_in_tooltip = true;
-        let min_size =
-            ui.available_size() - egui::Vec2::splat(f32::from(PREVIEW_FRAME_MARGIN) * 2.0);
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(ui.visuals().widgets.noninteractive.bg_fill)
             .stroke(egui::Stroke::new(1.0_f32, tokens.border))
             .corner_radius(6)
-            .inner_margin(egui::Margin::same(PREVIEW_FRAME_MARGIN))
+            .inner_margin(egui::Margin::same(PREVIEW_FRAME_MARGIN));
+        // Include the stroke in the horizontal inset so the frame fits the pane.
+        let min_size = ui.available_size()
+            - egui::vec2(
+                frame.total_margin().sum().x,
+                f32::from(PREVIEW_FRAME_MARGIN) * 2.0,
+            );
+        frame
             .show(ui, |ui| {
                 ui.set_min_size(min_size.max(egui::Vec2::ZERO));
                 let key = LayoutKey::new(ui, tokens);

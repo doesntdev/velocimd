@@ -44,11 +44,10 @@ const PANE_SCROLL_MARGIN: i8 = 8;
 const PREVIEW_FRAME_MARGIN: i8 = 14;
 const EDITOR_TEXT_MARGIN: i8 = 12;
 const HEADER_HORIZONTAL_PADDING: f32 = 10.0;
-const HEADER_VERTICAL_PADDING: f32 = 6.0;
+const HEADER_TOP_PADDING: f32 = 2.0;
+const HEADER_VERSION_GAP: f32 = 1.0;
+const HEADER_BOTTOM_PADDING: f32 = 6.0;
 const HEADER_CONTROL_HEIGHT: f32 = 30.0;
-const HEADER_VERSION_HEIGHT: f32 = 14.0;
-const HEADER_BAR_HEIGHT: f32 =
-    HEADER_VERSION_HEIGHT + HEADER_CONTROL_HEIGHT + HEADER_VERTICAL_PADDING * 2.0;
 const COMMAND_BAR_HORIZONTAL_PADDING: f32 = 8.0;
 const COMMAND_BAR_VERTICAL_PADDING: f32 = 5.0;
 const COMMAND_BAR_CONTROL_HEIGHT: f32 = 28.0;
@@ -489,29 +488,36 @@ impl VelocimdApp {
         } else {
             0.0
         };
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), HEADER_BAR_HEIGHT + status_height),
+        let version = ui.painter().layout_no_wrap(
+            concat!("v", env!("CARGO_PKG_VERSION")).to_owned(),
+            egui::FontId::proportional(10.0),
+            tokens.text_muted,
+        );
+        let controls_top = HEADER_TOP_PADDING + version.size().y + HEADER_VERSION_GAP;
+        let height = controls_top + HEADER_CONTROL_HEIGHT + status_height + HEADER_BOTTOM_PADDING;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
+        let rect = chrome_bounds(rect);
 
         if ui.is_rect_visible(rect) {
             ui.painter().rect_filled(rect, 0, tokens.chrome_bg);
         }
 
-        self.ui_probe.region("top_bar", response.rect);
-        let content_rect = rect.shrink2(egui::vec2(
-            HEADER_HORIZONTAL_PADDING,
-            HEADER_VERTICAL_PADDING,
-        ));
-        let version = ui.painter().with_clip_rect(content_rect).text(
-            content_rect.right_top(),
-            egui::Align2::RIGHT_TOP,
-            concat!("v", env!("CARGO_PKG_VERSION")),
-            egui::FontId::proportional(10.0),
-            tokens.text_muted,
+        self.ui_probe.region("top_bar", rect);
+        let padded = rect.shrink2(egui::vec2(HEADER_HORIZONTAL_PADDING, 0.0));
+        let version_rect = egui::Align2::RIGHT_TOP.anchor_size(
+            egui::pos2(padded.right(), rect.top() + HEADER_TOP_PADDING),
+            version.size(),
         );
-        self.ui_probe.region("version", version);
-        let content_rect = content_rect.with_min_y(content_rect.top() + HEADER_VERSION_HEIGHT);
+        ui.painter()
+            .with_clip_rect(padded)
+            .galley(version_rect.min, version, tokens.text_muted);
+        self.ui_probe.region("version", version_rect);
+        let content_rect = padded
+            .with_min_y(rect.top() + controls_top)
+            .with_max_y(rect.bottom() - HEADER_BOTTOM_PADDING);
 
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -581,7 +587,9 @@ impl VelocimdApp {
         let tokens = self.tokens();
         let narrow = ui.available_width() < 720.0;
         let spacing = ui.spacing().item_spacing;
-        let content_width = (ui.available_width() - COMMAND_BAR_HORIZONTAL_PADDING * 2.0).max(0.0);
+        let content_width = (chrome_bounds(ui.available_rect_before_wrap()).width()
+            - COMMAND_BAR_HORIZONTAL_PADDING * 2.0)
+            .max(0.0);
         let columns = ((content_width + spacing.x) / (30.0 + spacing.x))
             .floor()
             .max(1.0) as usize;
@@ -592,16 +600,17 @@ impl VelocimdApp {
         };
         let height =
             COMMAND_BAR_HEIGHT + (rows - 1) as f32 * (COMMAND_BAR_CONTROL_HEIGHT + spacing.y);
-        let (rect, response) = ui.allocate_exact_size(
+        let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
+        let rect = chrome_bounds(rect);
 
         if ui.is_rect_visible(rect) {
             ui.painter().rect_filled(rect, 0, tokens.chrome_bg);
         }
 
-        self.ui_probe.region("command_bar", response.rect);
+        self.ui_probe.region("command_bar", rect);
         let content_rect = rect.shrink2(egui::vec2(
             COMMAND_BAR_HORIZONTAL_PADDING,
             COMMAND_BAR_VERTICAL_PADDING,
@@ -1687,6 +1696,12 @@ impl Drop for VelocimdApp {
     fn drop(&mut self) {
         self.shutdown_persistence();
     }
+}
+
+fn chrome_bounds(rect: egui::Rect) -> egui::Rect {
+    // Match the painted pane frames, which sit inside the scroll-area gutter.
+    let inset = f32::from(PANE_SCROLL_MARGIN).min(rect.width() * 0.5);
+    rect.shrink2(egui::vec2(inset, 0.0))
 }
 
 fn consume_theme_shortcuts(input: &mut egui::InputState) -> Option<Command> {

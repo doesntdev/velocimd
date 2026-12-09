@@ -69,6 +69,14 @@ fn folder_tab_contains_its_own_close_target_and_version_sits_above_the_tabs() {
     assert!(version.is_positive() && version.bottom() <= tab.top());
     let top = rect(&before["regions"]["top_bar"]);
     assert!(version.right() > top.right() - 12.0 && top.contains_rect(version));
+    assert!(
+        version.top() - top.top() <= 3.0,
+        "extra space above the version"
+    );
+    assert!(
+        tab.top() - version.bottom() <= 3.0,
+        "extra space above the tabs"
+    );
     let document_id = app.state.active_document().unwrap().id;
     for pressed in [true, false] {
         render(
@@ -200,7 +208,6 @@ fn real_response_geometry_order_and_pointer_mode_routing() {
             assert!(r[0].as_f64().unwrap() > toolbar[index - 1]["rect"][0].as_f64().unwrap());
         }
     }
-    assert_eq!(snapshot["regions"]["top_bar"][3], 56.0);
     assert_eq!(snapshot["regions"]["command_bar"][3], 38.0);
     for id in ["filename", "tab:0"] {
         assert!(controls.iter().any(|c| c["id"] == id));
