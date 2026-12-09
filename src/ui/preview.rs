@@ -1015,7 +1015,12 @@ impl PreviewRenderer {
                                     },
                                 );
                             }
-                            if !fragments.complete {
+                            if !fragments.complete
+                                && child.is_rect_visible(egui::Rect::from_min_size(
+                                    egui::pos2(x, y),
+                                    egui::vec2(width, extent),
+                                ))
+                            {
                                 ui.ctx().request_repaint();
                             }
                         } else {
@@ -1260,6 +1265,62 @@ mod tests {
         assert!(
             !renderer.blocks[2000].measured,
             "jump should not require measuring the middle"
+        );
+    }
+
+    #[test]
+    fn offscreen_revised_fragments_do_not_request_continuation_frames() {
+        use crate::ui::edit::{LineMetadata, RecordingBuffer};
+        use eframe::egui::TextBuffer;
+
+        let ctx = egui::Context::default();
+        let mut renderer = PreviewRenderer::default();
+        let mut source =
+            "A calm line of plain text for realistic editing and wrapping. More words here.\n"
+                .repeat(14_000);
+        frame(&ctx, &mut renderer, &source, 1, 640.0, None, None);
+        let fragments = renderer.blocks[0].fragments.as_ref().unwrap();
+        assert!(fragments.complete);
+
+        let mut lines = LineMetadata::from_content(&source);
+        let mut edit = RecordingBuffer::new(&mut source, &mut lines);
+        edit.insert_text("edited ", 0);
+        assert!(renderer.apply_edits(1, 1, 2, &edit.finish()));
+        let fragments = renderer.blocks[0].fragments.as_ref().unwrap();
+        assert!(fragments.revision);
+        assert!(!fragments.complete);
+
+        let repaint_ctx = egui::Context::default();
+        let _ = repaint_ctx.run_ui(input(640.0), |ui| {
+            ui.label("warm egui fonts before observing repaint requests");
+        });
+        let repaint_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = Arc::clone(&repaint_requests);
+        repaint_ctx.set_request_repaint_callback(move |_| {
+            requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        let before_layout_bytes = renderer.layout_bytes;
+        let output = repaint_ctx.run_ui(input(640.0), |ui| {
+            renderer.measure_block(ui, 0, 0.0, -100_000.0, 640.0, DesignTokens::zed_dark());
+        });
+        let fragments = renderer.blocks[0].fragments.as_ref().unwrap();
+        assert!(
+            !fragments.complete,
+            "offscreen revised work remains bounded"
+        );
+        assert!(
+            fragments.end > 0,
+            "the revised paragraph made bounded progress"
+        );
+        assert!(renderer.layout_bytes > before_layout_bytes);
+        assert_eq!(
+            repaint_requests.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "invisible measurement of revised fragments must not request another frame"
+        );
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                > std::time::Duration::ZERO
         );
     }
 
