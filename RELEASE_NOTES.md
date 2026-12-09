@@ -1,10 +1,10 @@
-# Velocimd v0.1.8 — editor and viewer context menus
+# Velocimd v0.1.9 — workspace and scrolling fixes
 
-- In **Edit** or the editor side of **Split**, select text and right-click for **Copy**, **Copy as Plain Text**, **Bold**, **Italic**, **Strikethrough**, and **Inline Code**.
-- All six heading levels are under **Heading**. The command formats the selected text, or the clicked line when nothing is selected. A partial-line selection moves onto its own Markdown heading line without changing the surrounding text. Formatting supports the normal Undo shortcut.
-- In **View** or the preview side of **Split**, the matching right-click menu offers only **Copy** and **Copy as Plain Text**. Copy keeps Markdown when the visible selection can be matched to a unique source span, and otherwise copies the visible text. Plain-text copy always uses the rendered selection.
-- The draft storage format and the native folder workflow are unchanged.
+- Closing a folder tab saves its open edits and returns to the previous folder and document. If saving fails, the folder stays open. Closing the last folder keeps the blank editor and preview panes, with **Open Folder** available inside them.
+- The active document’s folder stays highlighted, the close control sits inside its tab, and the folder and command bars align with the document panes. The version is shown above the folder bar.
+- In Split, scrolling the preview by wheel or scrollbar moves the editor. Dragging a text selection past the editor’s top or bottom scrolls and extends the selection.
+- Native autosave batches rapid edits, and offscreen preview work no longer forces unnecessary repaints.
 
 Native packages are unsigned. Use the checksums published with the corresponding release assets.
 
-**Full changelog:** https://github.com/doesntdev/velocimd/compare/v0.1.7...v0.1.8
+**Full changelog:** https://github.com/doesntdev/velocimd/compare/v0.1.8...v0.1.9
