@@ -2941,20 +2941,39 @@ mod preview_sync_tests {
     }
 
     #[test]
-    fn close_folder_shortcut_preserves_dirty_document_and_last_folder() {
-        let (temp, mut app) = test_app("draft");
-        app.state.add_folder_tab(temp.path().join("one"));
-        app.state.add_folder_tab(temp.path().join("two"));
+    fn close_folder_shortcut_saves_draft_and_can_close_the_last_folder() {
+        let draft = "# Draft\r\n\r\nUnsaved edit.\r\n";
+        let (temp, mut app) = test_app(draft);
+        let one = temp.path().join("one");
+        let two = temp.path().join("two");
+        assert!(app.state.add_folder_tab(one.clone()));
+        assert!(app.state.add_folder_tab(two.clone()));
         app.state.active_document_mut().unwrap().mark_changed();
-        let docs = app.state.documents.clone();
         let ctx = egui::Context::default();
-        for _ in 0..2 {
+        let close = |app: &mut VelocimdApp| {
             let _ = ctx.run_ui(key_input(egui::Key::W, egui::Modifiers::COMMAND), |ui| {
                 app.handle_shortcuts(ui.ctx())
             });
-        }
+        };
+        close(&mut app);
+        assert_eq!(
+            std::fs::read(two.join("Test.md")).unwrap(),
+            draft.as_bytes()
+        );
         assert_eq!(app.state.folder_tabs.len(), 1);
-        assert_eq!(app.state.documents, docs);
+        assert_eq!(
+            app.state.active_folder_path(),
+            Some(one.canonicalize().unwrap().as_path())
+        );
+        assert!(app.state.active_document().is_none());
+        close(&mut app);
+        assert!(app.state.folder_tabs.is_empty());
+        assert!(app.state.working_folder.is_none());
+        assert!(app.state.active_document().is_none());
+        assert_eq!(
+            std::fs::read(two.join("Test.md")).unwrap(),
+            draft.as_bytes()
+        );
     }
 
     #[test]

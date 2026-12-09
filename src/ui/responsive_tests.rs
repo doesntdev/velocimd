@@ -350,6 +350,9 @@ fn responsive_tab_strip_is_bounded_and_scrolls_to_the_last_control() {
         std::fs::create_dir(&path).unwrap();
         h.app.state.add_folder_tab(path);
     }
+    // The UI now reveals the active folder, so select the first one to start
+    // at the clipped end of the strip rather than already showing Add.
+    h.app.state.select_folder_tab_at(0);
     h.settle();
     let viewport = h.region("tabs_viewport");
     assert!(viewport.left() >= 0.0 && viewport.right() <= 320.0);
