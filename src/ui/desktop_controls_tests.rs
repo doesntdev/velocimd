@@ -20,7 +20,7 @@ fn frame(
             app.handle_shortcuts(root.ctx());
             egui::CentralPanel::default().show_inside(root, |ui| {
                 app.top_bar(ui, ctx);
-                app.workspace(ui, ctx);
+                app.workspace(ui, ctx, false);
             });
             app.show_dialog_error(ctx);
         },

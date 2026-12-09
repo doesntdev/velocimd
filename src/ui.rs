@@ -26,6 +26,7 @@ mod responsive_tests;
 mod splitter;
 use editor_layout::EditorLayoutCache;
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::{App, CreationContext, Frame, egui};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -74,6 +75,11 @@ enum EditorScrollTarget {
     Start,
     End,
     Source { line: usize, fraction: f32 },
+}
+
+enum ContentPane {
+    Editor,
+    Preview,
 }
 
 mod preview;
@@ -301,20 +307,6 @@ impl VelocimdApp {
 
     fn tokens(&self) -> DesignTokens {
         DesignTokens::from_theme(&self.state.theme)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn open_folder_in_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let bounds = ui.available_rect_before_wrap();
-        self.ui_probe.region("workspace", bounds);
-        let size = egui::vec2(128.0, 34.0).min(bounds.size().max(egui::Vec2::ZERO));
-        let rect = egui::Rect::from_center_size(bounds.center(), size);
-        let response = ui.put(rect, egui::Button::new("Open Folder"));
-        self.ui_probe
-            .control("open-working-folder", &response, false);
-        if response.clicked() {
-            self.run_command(ctx, Command::SelectWorkingFolder);
-        }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -802,20 +794,8 @@ impl VelocimdApp {
         let outer_size = egui::vec2(available_width, text_height);
         let (outer_rect, outer_response) = ui.allocate_exact_size(outer_size, egui::Sense::hover());
         let painter = ui.painter_at(outer_rect);
-        let frame = panel_frame(tokens);
-        painter.add(frame.paint(outer_rect - frame.total_margin()));
-
-        let gutter_rect = egui::Rect::from_min_size(
-            outer_rect.min,
-            egui::vec2(gutter_width, outer_rect.height()),
-        );
-        painter.rect_filled(gutter_rect, 6, tokens.chrome_bg);
+        let gutter_rect = paint_editor_frame(&painter, outer_rect, gutter_width, tokens);
         let separator_x = gutter_rect.right();
-        painter.vline(
-            separator_x,
-            outer_rect.y_range(),
-            egui::Stroke::new(1.0_f32, tokens.border),
-        );
 
         let text_rect = egui::Rect::from_min_max(
             egui::pos2(separator_x + 1.0, outer_rect.top()),
@@ -1236,19 +1216,56 @@ impl VelocimdApp {
 
     fn app_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.top_bar(ui, ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.state.active_folder_path().is_none() {
-            self.command_bar(ui, ctx);
-            self.open_folder_in_workspace(ui, ctx);
-            return;
-        }
-        self.workspace(ui, ctx);
+        self.workspace(ui, ctx, cfg!(not(target_arch = "wasm32")));
     }
 
-    fn workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn empty_pane(&mut self, ui: &mut egui::Ui, pane: ContentPane, needs_folder: bool) -> bool {
+        let (slot, _) = ui.allocate_exact_size(
+            ui.available_size().max(egui::Vec2::ZERO),
+            egui::Sense::hover(),
+        );
+        // Use the same rounding and content inset as the document scroll areas.
+        let panel = slot.round_to_pixels(ui.pixels_per_point()).round_ui()
+            - egui::Margin::same(PANE_SCROLL_MARGIN);
+        if !panel.is_positive() {
+            return false;
+        }
+        let painter = ui.painter_at(panel);
+        let tokens = self.tokens();
+        let (region, action, content) = match pane {
+            ContentPane::Editor => {
+                let gutter = paint_editor_frame(&painter, panel, editor_gutter_width(2), tokens);
+                let text_left = (gutter.right() + 1.0).min(panel.right());
+                (
+                    "editor",
+                    "open-working-folder:editor",
+                    panel.with_min_x(text_left),
+                )
+            }
+            ContentPane::Preview => {
+                let frame = preview_panel_frame(ui, tokens);
+                painter.add(frame.paint(panel - frame.total_margin()));
+                ("preview", "open-working-folder:preview", panel)
+            }
+        };
+        self.ui_probe
+            .region(region, panel.intersect(ui.clip_rect()));
+        if !needs_folder || !content.is_positive() {
+            return false;
+        }
+        let size = egui::vec2(128.0, 34.0).min(content.size());
+        let rect = egui::Rect::from_center_size(content.center(), size);
+        let response = ui.place(rect, egui::Button::new("Open Folder"));
+        self.ui_probe.control(action, &response, false);
+        response.clicked()
+    }
+
+    fn workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, folder_required: bool) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.state
-            .ensure_document_loaded(self.state.active_document);
+        if !folder_required || self.state.active_folder_path().is_some() {
+            self.state
+                .ensure_document_loaded(self.state.active_document);
+        }
         self.ui_probe.region("app", ui.max_rect());
         let automatic_axis = splitter::SplitAxis::for_size(ui.max_rect().size());
         self.last_split_axis = self.split_axis_lock.unwrap_or(automatic_axis);
@@ -1257,17 +1274,31 @@ impl VelocimdApp {
         // viewport immediately, not the previous frame's locked orientation.
         let split_axis = self.split_axis_lock.unwrap_or(automatic_axis);
         self.last_split_axis = split_axis;
+        // A desktop welcome or recovery buffer may exist before a folder is open.
+        let needs_folder = folder_required && self.state.active_folder_path().is_none();
+        let empty = cfg!(not(target_arch = "wasm32"))
+            && (needs_folder || self.state.active_document().is_none());
+        if empty || self.state.mode == EditorMode::Edit {
+            self.preview_clipboard = Default::default();
+        }
 
-        ui.allocate_ui_with_layout(
+        let content = ui.allocate_ui_with_layout(
             ui.available_size(),
             egui::Layout::top_down(egui::Align::Min),
             |ui| match self.state.mode {
                 EditorMode::Edit => {
-                    self.preview_clipboard = Default::default();
+                    if empty {
+                        return self.empty_pane(ui, ContentPane::Editor, needs_folder);
+                    }
                     self.editor_pane(ui, ctx, true);
+                    false
                 }
                 EditorMode::Preview => {
+                    if empty {
+                        return self.empty_pane(ui, ContentPane::Preview, needs_folder);
+                    }
                     self.preview_pane(ui, false);
+                    false
                 }
                 EditorMode::Split => {
                     let layout =
@@ -1296,6 +1327,14 @@ impl VelocimdApp {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     preview.set_clip_rect(layout.preview.intersect(ui.clip_rect()));
+                    if empty {
+                        let open_in_editor =
+                            self.empty_pane(&mut editor, ContentPane::Editor, needs_folder);
+                        let open_in_preview =
+                            self.empty_pane(&mut preview, ContentPane::Preview, needs_folder);
+                        splitter::raise_hit_target(ui, &layout);
+                        return open_in_editor || open_in_preview;
+                    }
                     if preview.is_enabled()
                         && preview.rect_contains_pointer(preview.available_rect_before_wrap())
                         && ctx.dragged_id().is_none()
@@ -1325,9 +1364,13 @@ impl VelocimdApp {
                     }
                     self.preview_pane(&mut preview, true);
                     splitter::raise_hit_target(ui, &layout);
+                    false
                 }
             },
         );
+        if content.inner {
+            self.run_command(ctx, Command::SelectWorkingFolder);
+        }
     }
 
     // Both target adapters invoke this before their platform-specific effects.
@@ -1709,6 +1752,30 @@ fn panel_frame(tokens: DesignTokens) -> egui::Frame {
         .fill(tokens.panel_bg)
         .stroke(egui::Stroke::new(1.0, tokens.border))
         .corner_radius(6)
+}
+
+fn paint_editor_frame(
+    painter: &egui::Painter,
+    panel: egui::Rect,
+    gutter_width: f32,
+    tokens: DesignTokens,
+) -> egui::Rect {
+    let frame = panel_frame(tokens);
+    painter.add(frame.paint(panel - frame.total_margin()));
+    let gutter = panel.with_max_x((panel.left() + gutter_width).min(panel.right()));
+    painter.rect_filled(gutter, frame.corner_radius, tokens.chrome_bg);
+    painter.vline(
+        gutter.right(),
+        panel.y_range(),
+        egui::Stroke::new(1.0, tokens.border),
+    );
+    gutter
+}
+
+fn preview_panel_frame(ui: &egui::Ui, tokens: DesignTokens) -> egui::Frame {
+    panel_frame(tokens)
+        .fill(ui.visuals().widgets.noninteractive.bg_fill)
+        .inner_margin(egui::Margin::same(PREVIEW_FRAME_MARGIN))
 }
 
 fn show_chrome_panel(
@@ -2138,7 +2205,7 @@ mod preview_sync_tests {
         *frame_number += 1;
         ctx.run_ui(input, |root| {
             app.ui_probe.begin();
-            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx));
+            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx, false));
             app.finish_ui_probe(ctx);
         })
     }
@@ -2582,7 +2649,7 @@ mod preview_sync_tests {
     fn theme_shortcut_frame(app: &mut VelocimdApp, ctx: &egui::Context, input: egui::RawInput) {
         let _ = ctx.run_ui(input, |root| {
             app.handle_shortcuts(root.ctx());
-            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx));
+            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx, false));
         });
     }
 

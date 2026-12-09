@@ -43,10 +43,7 @@ impl Harness {
                 self.app.handle_shortcuts(&self.ctx);
                 egui::Frame::central_panel(root.style())
                     .inner_margin(egui::Margin::same(APP_PADDING))
-                    .show(root, |ui| {
-                        self.app.top_bar(ui, &self.ctx);
-                        self.app.workspace(ui, &self.ctx);
-                    });
+                    .show(root, |ui| self.app.app_body(ui, &self.ctx));
                 self.app.finish_ui_probe(&self.ctx);
             },
         )
@@ -137,6 +134,43 @@ fn responsive_split_uses_app_bounds_and_resize_does_not_edit_or_persist() {
         }
         assert_eq!(serde_json::to_value(&h.app.state).unwrap(), state_before);
         assert!(h.app.state_save_due.is_none() && h.app.autosave_due.is_none());
+    }
+}
+
+#[test]
+fn empty_workspace_keeps_the_current_mode_and_stacks_on_a_narrow_viewport() {
+    let mut h = Harness::new(egui::vec2(390.0, 844.0), "# No note open");
+    h.app.state.documents.clear();
+    h.app.state.folder_tabs.clear();
+    h.app.state.working_folder = None;
+    for (mode, editor, preview) in [
+        (EditorMode::Split, true, true),
+        (EditorMode::Edit, true, false),
+        (EditorMode::Preview, false, true),
+    ] {
+        h.app.state.mode = mode;
+        h.settle();
+        let snapshot = h.snapshot();
+        for (name, visible) in [("editor", editor), ("preview", preview)] {
+            let frame = snapshot["regions"].get(name);
+            let id = format!("open-working-folder:{name}");
+            let button = snapshot["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|control| {
+                    control["id"].as_str() == Some(id.as_str()) && control["enabled"] == true
+                });
+            assert_eq!(frame.is_some(), visible);
+            assert_eq!(button.is_some(), visible);
+            if let (Some(frame), Some(button)) = (frame, button) {
+                assert!(rect(frame).contains_rect(rect(&button["rect"])));
+            }
+        }
+        if mode == EditorMode::Split {
+            assert!(h.region("editor").bottom() < h.region("preview").top());
+            assert!(h.region("divider").is_positive());
+        }
     }
 }
 

@@ -173,26 +173,67 @@ fn closing_the_active_folder_through_its_x_saves_and_restores_the_previous_note(
 }
 
 #[test]
-fn closing_the_last_folder_shows_only_the_open_folder_action_in_the_workspace() {
+fn closing_the_last_folder_keeps_the_split_and_centers_a_button_in_each_blank_pane() {
     let (temp, mut app, ctx) = setup();
     app.state.documents.clear();
     let path = temp.path().join("Last.md");
     fs::write(&path, "last note").unwrap();
     assert!(app.state.open_file(path));
+    app.state.split_ratio = 0.61;
     app.set_ui_probe(true);
     render(&mut app, &ctx, vec![]);
+    let before: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
     let close = control_rect(&app, "tab-close:0");
     click_at(&mut app, &ctx, close.center());
     assert!(app.state.folder_tabs.is_empty());
     assert!(app.state.working_folder.is_none());
     assert!(app.state.active_document().is_none());
+    let output = render(&mut app, &ctx, vec![]);
     let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
-    assert!(snapshot["regions"].get("editor").is_none());
-    assert!(snapshot["regions"].get("preview").is_none());
-    let workspace = rect(&snapshot["regions"]["workspace"]);
-    let button = control_rect(&app, "open-working-folder");
-    assert!(workspace.contains_rect(button));
-    assert!(button.center().distance(workspace.center()) < 1.0);
+    let regions = &snapshot["regions"];
+    for region in ["editor_pane", "preview_pane", "divider"] {
+        assert_eq!(regions[region], before["regions"][region], "moved {region}");
+    }
+    let tokens = app.tokens();
+    for name in ["editor", "preview"] {
+        let panel = rect(&regions[name]);
+        let old_panel = rect(&before["regions"][name]);
+        assert!((panel.left() - old_panel.left()).abs() < 1.0);
+        assert!((panel.right() - old_panel.right()).abs() < 1.0);
+        assert!(
+            output.shapes.iter().any(|item| matches!(
+                &item.shape,
+                egui::Shape::Rect(shape) if shape.rect == panel
+                    && shape.corner_radius == egui::CornerRadius::same(6)
+                    && shape.fill == tokens.panel_bg
+                    && shape.stroke == egui::Stroke::new(1.0, tokens.border)
+            )),
+            "missing the normal {name} frame"
+        );
+        let content = if name == "editor" {
+            let gutter = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    egui::Shape::Rect(shape)
+                        if shape.fill == tokens.chrome_bg
+                            && shape.rect.min == panel.min
+                            && (shape.rect.bottom() - panel.bottom()).abs() < 1.0
+                            && shape.rect.width() < panel.width() * 0.5 =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("editor gutter is still visible");
+            panel.with_min_x(gutter.right())
+        } else {
+            panel
+        };
+        let button = control_rect(&app, &format!("open-working-folder:{name}"));
+        assert!(content.contains_rect(button));
+        assert!(button.center().distance(content.center()) < 1.0);
+    }
 
     let session = temp.path().join("state.json");
     app.state.save_to(&session).unwrap();
@@ -203,6 +244,27 @@ fn closing_the_last_folder_shows_only_the_open_folder_action_in_the_workspace() 
         restored.working_folder_prompted,
         "don't reopen the picker on restart"
     );
+}
+
+#[test]
+fn an_open_folder_without_a_note_keeps_blank_panes_without_picker_buttons() {
+    let (_temp, mut app, ctx) = setup();
+    app.state.documents.clear();
+    app.set_ui_probe(true);
+    render(&mut app, &ctx, vec![]);
+    let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    assert!(rect(&snapshot["regions"]["editor"]).is_positive());
+    assert!(rect(&snapshot["regions"]["preview"]).is_positive());
+    assert!(
+        !snapshot["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("open-working-folder")))
+    );
+    assert!(app.state.active_document().is_none());
 }
 
 #[test]

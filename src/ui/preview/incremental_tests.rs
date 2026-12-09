@@ -78,7 +78,7 @@ fn frame(app: &mut VelocimdApp, ctx: &egui::Context, time: f64, events: Vec<egui
             ..Default::default()
         },
         |root| {
-            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx));
+            egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx, false));
         },
     );
 }
