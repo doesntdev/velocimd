@@ -42,6 +42,88 @@ fn setup() -> (tempfile::TempDir, VelocimdApp, egui::Context) {
     (temp, app, ctx)
 }
 
+fn rect(value: &serde_json::Value) -> egui::Rect {
+    let n = |index: usize| value[index].as_f64().unwrap() as f32;
+    egui::Rect::from_min_size(egui::pos2(n(0), n(1)), egui::vec2(n(2), n(3)))
+}
+
+#[test]
+fn folder_tab_contains_its_own_close_target_and_version_sits_above_the_tabs() {
+    let (temp, mut app, ctx) = setup();
+    let other = temp.path().join("other");
+    app.state.add_folder_tab(other.clone());
+    app.state.active_folder_tab = 0;
+    app.set_ui_probe(true);
+    render(&mut app, &ctx, vec![]);
+    let before: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    let tab = rect(&before["regions"]["tab_frame:1"]);
+    let close = before["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "tab-close:1")
+        .unwrap();
+    let close = rect(&close["rect"]);
+    assert!(tab.contains_rect(close));
+    let version = rect(&before["regions"]["version"]);
+    assert!(version.is_positive() && version.bottom() <= tab.top());
+    let top = rect(&before["regions"]["top_bar"]);
+    assert!(version.right() > top.right() - 12.0 && top.contains_rect(version));
+    let document_id = app.state.active_document().unwrap().id;
+    for pressed in [true, false] {
+        render(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(close.center()),
+                egui::Event::PointerButton {
+                    pos: close.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.state.folder_tabs.len(), 1);
+    assert_eq!(
+        app.state.folder_tabs[0].path,
+        temp.path().canonicalize().unwrap()
+    );
+    assert_eq!(app.state.active_document().unwrap().id, document_id);
+}
+
+#[test]
+fn folder_highlight_tracks_the_file_not_the_last_browsed_folder() {
+    let (temp, mut app, ctx) = setup();
+    let nested = temp.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let file = nested.join("note.md");
+    std::fs::write(&file, "# Actual location").unwrap();
+    assert!(app.state.open_file(file));
+    assert!(app.state.add_folder_tab(temp.path().join("other")));
+    app.set_ui_probe(true);
+    render(&mut app, &ctx, vec![]);
+    let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    let selected: Vec<_> = snapshot["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"].as_str().unwrap().starts_with("tab:") && c["selected"] == true)
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(selected, ["tab:1"]);
+    app.state.close_folder_tab_at(1);
+    render(&mut app, &ctx, vec![]);
+    let closed: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    assert!(rect(&closed["regions"]["document_folder"]).is_positive());
+    assert_eq!(
+        app.state.folder_tabs.len(),
+        2,
+        "the closed tab must stay closed"
+    );
+}
+
 #[test]
 fn probe_is_opt_in_read_only_and_observes_changed_frames_only() {
     let (_temp, mut app, ctx) = setup();
@@ -118,7 +200,7 @@ fn real_response_geometry_order_and_pointer_mode_routing() {
             assert!(r[0].as_f64().unwrap() > toolbar[index - 1]["rect"][0].as_f64().unwrap());
         }
     }
-    assert_eq!(snapshot["regions"]["top_bar"][3], 42.0);
+    assert_eq!(snapshot["regions"]["top_bar"][3], 56.0);
     assert_eq!(snapshot["regions"]["command_bar"][3], 38.0);
     for id in ["filename", "tab:0"] {
         assert!(controls.iter().any(|c| c["id"] == id));

@@ -2,7 +2,7 @@
 //! commands are introduced by the probe; disabled snapshots contain no document.
 use super::*;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 #[cfg(not(target_arch = "wasm32"))]
 type Observer = Box<dyn FnMut(&str)>;
@@ -11,7 +11,7 @@ type Observer = Box<dyn FnMut(&str)>;
 pub(super) struct UiProbe {
     enabled: bool,
     controls: Vec<Control>,
-    regions: BTreeMap<&'static str, [f32; 4]>,
+    regions: BTreeMap<Cow<'static, str>, [f32; 4]>,
     snapshot: String,
     #[cfg(not(target_arch = "wasm32"))]
     observer: Option<Observer>,
@@ -30,6 +30,10 @@ fn rect(rect: egui::Rect) -> [f32; 4] {
 }
 
 impl UiProbe {
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub(super) fn begin(&mut self) {
         self.controls.clear();
         self.regions.clear();
@@ -53,9 +57,9 @@ impl UiProbe {
 
     // Callers supply bounds from existing real Responses, clipped to their
     // actual scroll viewport for document-sized editor/preview frames.
-    pub(super) fn region(&mut self, id: &'static str, bounds: egui::Rect) {
+    pub(super) fn region(&mut self, id: impl Into<Cow<'static, str>>, bounds: egui::Rect) {
         if self.enabled {
-            self.regions.insert(id, rect(bounds));
+            self.regions.insert(id.into(), rect(bounds));
         }
     }
 }

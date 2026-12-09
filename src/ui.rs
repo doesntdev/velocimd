@@ -46,7 +46,9 @@ const EDITOR_TEXT_MARGIN: i8 = 12;
 const HEADER_HORIZONTAL_PADDING: f32 = 10.0;
 const HEADER_VERTICAL_PADDING: f32 = 6.0;
 const HEADER_CONTROL_HEIGHT: f32 = 30.0;
-const HEADER_BAR_HEIGHT: f32 = HEADER_CONTROL_HEIGHT + HEADER_VERTICAL_PADDING * 2.0;
+const HEADER_VERSION_HEIGHT: f32 = 14.0;
+const HEADER_BAR_HEIGHT: f32 =
+    HEADER_VERSION_HEIGHT + HEADER_CONTROL_HEIGHT + HEADER_VERTICAL_PADDING * 2.0;
 const COMMAND_BAR_HORIZONTAL_PADDING: f32 = 8.0;
 const COMMAND_BAR_VERTICAL_PADDING: f32 = 5.0;
 const COMMAND_BAR_CONTROL_HEIGHT: f32 = 28.0;
@@ -71,6 +73,13 @@ enum PreviewSyncAnchor {
     ScreenY(f32),
 }
 
+#[derive(Clone, Copy)]
+enum EditorScrollTarget {
+    Start,
+    End,
+    Source { line: usize, fraction: f32 },
+}
+
 mod preview;
 mod preview_clipboard;
 pub use preview::PreviewRenderer;
@@ -87,6 +96,7 @@ struct EditorOutcome {
     text_clip_top: f32,
     galley: Option<std::sync::Arc<egui::Galley>>,
     visible_response_rect: Option<egui::Rect>,
+    selection_pointer_y: Option<f32>,
 }
 
 #[derive(Default)]
@@ -146,6 +156,8 @@ pub struct VelocimdApp {
     editor_sync_geometry: Option<(u64, egui::Rect, Arc<egui::Galley>)>,
     preview_sync_line: usize,
     preview_sync_anchor: PreviewSyncAnchor,
+    preview_scroll_owner: Option<u64>,
+    preview_scroll_target: Option<(u64, EditorScrollTarget)>,
     autosave_due: Option<Instant>,
     state_save_due: Option<Instant>,
     file_name_editor_document_id: Option<u64>,
@@ -235,6 +247,8 @@ impl VelocimdApp {
             editor_sync_geometry: None,
             preview_sync_line: 0,
             preview_sync_anchor: PreviewSyncAnchor::Top,
+            preview_scroll_owner: None,
+            preview_scroll_target: None,
             autosave_due: None,
             state_save_due: None,
             file_name_editor_document_id: None,
@@ -489,6 +503,15 @@ impl VelocimdApp {
             HEADER_HORIZONTAL_PADDING,
             HEADER_VERTICAL_PADDING,
         ));
+        let version = ui.painter().with_clip_rect(content_rect).text(
+            content_rect.right_top(),
+            egui::Align2::RIGHT_TOP,
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            egui::FontId::proportional(10.0),
+            tokens.text_muted,
+        );
+        self.ui_probe.region("version", version);
+        let content_rect = content_rect.with_min_y(content_rect.top() + HEADER_VERSION_HEIGHT);
 
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -964,6 +987,20 @@ impl VelocimdApp {
             text_clip_top: text_output.text_clip_rect.top(),
             galley: Some(text_output.galley.clone()),
             visible_response_rect: Some(outer_response.rect.intersect(ui.clip_rect())),
+            selection_pointer_y: if text_output
+                .response
+                .dragged_by(egui::PointerButton::Primary)
+            {
+                ui.input(|input| {
+                    input
+                        .focused
+                        .then(|| input.pointer.interact_pos())
+                        .flatten()
+                })
+                .map(|pos| pos.y)
+            } else {
+                None
+            },
         };
 
         if outcome.changed {
@@ -988,6 +1025,11 @@ impl VelocimdApp {
             .unwrap_or_default();
         let viewport_size = ui.available_size();
         let min_height = (viewport_size.y - f32::from(PANE_SCROLL_MARGIN) * 2.0).max(160.0);
+        let reverse = self
+            .preview_scroll_target
+            .take()
+            .filter(|(id, _)| *id == doc_id && self.state.mode == EditorMode::Split)
+            .map(|(_, target)| target);
         let applied_scroll = if sync_scroll {
             self.synced_scroll_y
         } else {
@@ -998,12 +1040,33 @@ impl VelocimdApp {
             .id_salt(("editor", doc_id))
             .max_width(viewport_size.x)
             .max_height(viewport_size.y)
+            .animated(reverse.is_none() && !ui.input(|i| i.pointer.primary_down()))
             .auto_shrink([false, false]);
         #[cfg(not(target_arch = "wasm32"))]
         let scroll_area = scroll_area.vertical_scroll_offset(applied_scroll);
         let output = scroll_area
             .content_margin(egui::Margin::same(PANE_SCROLL_MARGIN))
-            .show(ui, |ui| self.editor_content(ui, min_height));
+            .show_viewport(ui, |ui, viewport| {
+                let outcome = self.editor_content(ui, min_height);
+                if let Some(pointer_y) = outcome.selection_pointer_y {
+                    let step = selection_scroll_step(pointer_y, ui.clip_rect(), ctx);
+                    if step != 0.0 {
+                        let max = (ui.min_size().y + f32::from(PANE_SCROLL_MARGIN) * 2.0
+                            - viewport.height())
+                        .max(0.0);
+                        let bounded = (viewport.top() + step).clamp(0.0, max) - viewport.top();
+                        if bounded.abs() > 0.01 {
+                            ui.scroll_with_delta_animation(
+                                egui::vec2(0.0, -bounded),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                        }
+                    }
+                } else if let Some(target) = reverse {
+                    self.scroll_editor_to_preview(ui, &outcome, target);
+                }
+                outcome
+            });
 
         if sync_scroll {
             self.sync_preview_from_editor(
@@ -1011,6 +1074,7 @@ impl VelocimdApp {
                 output.state.offset.y,
                 applied_scroll,
                 &output.inner,
+                reverse.is_some() && output.inner.selection_pointer_y.is_none(),
                 ctx,
             );
         }
@@ -1037,7 +1101,27 @@ impl VelocimdApp {
         let revision = document.revision;
         let viewport_size = ui.available_size();
         let min_height = (viewport_size.y - f32::from(PANE_SCROLL_MARGIN) * 2.0).max(160.0);
-        let sync_target = sync_scroll.then_some(PreviewSyncTarget {
+        let scroll_id = ui.make_persistent_id(egui::Id::new(("preview", doc_id)));
+        // egui 0.34 tags a ScrollArea's vertical scrollbar by axis index 1.
+        let bar_id = scroll_id.with(1_usize);
+        let may_use_bar = sync_scroll
+            && ui.input(|i| {
+                i.pointer.primary_down() || i.pointer.button_released(egui::PointerButton::Primary)
+            });
+        let bar_pressed = may_use_bar
+            && ui
+                .ctx()
+                .read_response(bar_id)
+                .is_some_and(|response| response.interact_pointer_pos().is_some());
+        let prior_offset = if may_use_bar {
+            egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |s| s.offset.y)
+        } else {
+            0.0
+        };
+        let sync_target = (sync_scroll
+            && !bar_pressed
+            && self.preview_scroll_owner != Some(doc_id))
+        .then_some(PreviewSyncTarget {
             line: self.preview_sync_line,
             anchor: self.preview_sync_anchor,
         });
@@ -1067,6 +1151,65 @@ impl VelocimdApp {
             });
         self.ui_probe
             .region("preview", output.inner.rect.intersect(output.inner_rect));
+        let bar_response = (may_use_bar || self.ui_probe.enabled())
+            .then(|| ui.ctx().read_response(bar_id))
+            .flatten();
+        if let Some(response) = &bar_response {
+            self.ui_probe.region("preview_scrollbar", response.rect);
+        }
+        let offset = output.state.offset.y;
+        let bar_used =
+            bar_pressed || bar_response.is_some_and(|r| r.interact_pointer_pos().is_some());
+        if may_use_bar && bar_used && (offset - prior_offset).abs() > 0.25 {
+            let max = (output.content_size.y - output.inner_rect.height()).max(0.0);
+            let target = if offset <= 0.25 {
+                EditorScrollTarget::Start
+            } else if max > 0.0 && offset >= max - 0.25 {
+                EditorScrollTarget::End
+            } else {
+                let block_start = output.inner.rect.top() - output.inner_rect.top()
+                    + prior_offset
+                    + f32::from(PREVIEW_FRAME_MARGIN)
+                    + 1.0;
+                self.preview_renderer
+                    .source_position_at(offset - block_start)
+            };
+            self.preview_scroll_owner = Some(doc_id);
+            self.preview_scroll_target = Some((doc_id, target));
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn scroll_editor_to_preview(
+        &mut self,
+        ui: &egui::Ui,
+        outcome: &EditorOutcome,
+        target: EditorScrollTarget,
+    ) {
+        let Some(galley) = &outcome.galley else {
+            return;
+        };
+        let (y, align) = match target {
+            EditorScrollTarget::Start => (ui.min_rect().top(), egui::Align::Min),
+            EditorScrollTarget::End => (ui.min_rect().bottom(), egui::Align::Max),
+            EditorScrollTarget::Source { line, fraction } => {
+                let rows = self.editor_layout.numbered_rows(galley);
+                let Some(&(first, _)) = rows.get(line).or_else(|| rows.last()) else {
+                    return;
+                };
+                let top = galley.rows[first].pos.y;
+                let bottom = rows
+                    .get(line + 1)
+                    .map_or(galley.size().y, |&(next, _)| galley.rows[next].pos.y);
+                (
+                    outcome.galley_top + egui::lerp(top..=bottom, fraction),
+                    egui::Align::Min,
+                )
+            }
+        };
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(ui.min_rect().left(), y), egui::vec2(1.0, 1.0));
+        ui.scroll_to_rect_animation(rect, Some(align), egui::style::ScrollAnimation::none());
     }
 
     fn sync_preview_from_editor(
@@ -1075,6 +1218,7 @@ impl VelocimdApp {
         output_offset_y: f32,
         applied_scroll: f32,
         outcome: &EditorOutcome,
+        from_preview: bool,
         ctx: &egui::Context,
     ) {
         let offset = output_offset_y.max(0.0);
@@ -1094,6 +1238,15 @@ impl VelocimdApp {
             changed
         });
         self.synced_scroll_y = offset;
+        if from_preview {
+            return;
+        }
+        if moved || outcome.clicked_line.is_some() || outcome.changed {
+            self.preview_scroll_owner = None;
+        }
+        if self.preview_scroll_owner == Some(document_id) {
+            return;
+        }
         if let Some(clicked_line) = outcome.clicked_line {
             self.preview_sync_line = clicked_line;
             self.preview_sync_anchor =
@@ -1459,6 +1612,8 @@ impl VelocimdApp {
         self.editor_sync_geometry = None;
         self.preview_sync_line = 0;
         self.preview_sync_anchor = PreviewSyncAnchor::Top;
+        self.preview_scroll_owner = None;
+        self.preview_scroll_target = None;
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1633,6 +1788,20 @@ fn top_visible_editor_line(visible_top: f32, outcome: &EditorOutcome) -> usize {
     };
     let local_y = visible_top.max(outcome.text_clip_top) - outcome.galley_top;
     line_for_editor_y(local_y, galley).min(outcome.line_count.saturating_sub(1))
+}
+
+fn selection_scroll_step(pointer_y: f32, viewport: egui::Rect, ctx: &egui::Context) -> f32 {
+    let edge = 12.0_f32.min(viewport.height() * 0.25);
+    let distance = if pointer_y < viewport.top() + edge {
+        pointer_y - (viewport.top() + edge)
+    } else if pointer_y > viewport.bottom() - edge {
+        pointer_y - (viewport.bottom() - edge)
+    } else {
+        return 0.0;
+    };
+    // A held gesture keeps scrolling even without new mouse motion.
+    let speed = (distance * 12.0).clamp(-900.0, 900.0);
+    speed * ctx.input(|input| input.stable_dt.min(0.05))
 }
 
 fn line_for_editor_y(local_y: f32, galley: &egui::Galley) -> usize {
@@ -1908,6 +2077,15 @@ mod preview_sync_tests {
                 modifiers: egui::Modifiers::NONE,
             });
         }
+        interaction_frame(app, ctx, frame_number, events)
+    }
+
+    fn interaction_frame(
+        app: &mut VelocimdApp,
+        ctx: &egui::Context,
+        frame_number: &mut usize,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1919,8 +2097,150 @@ mod preview_sync_tests {
         };
         *frame_number += 1;
         ctx.run_ui(input, |root| {
+            app.ui_probe.begin();
             egui::CentralPanel::default().show_inside(root, |ui| app.workspace(ui, ctx));
+            app.finish_ui_probe(ctx);
         })
+    }
+
+    fn pointer_button(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn preview_scrollbar_drags_the_editor_to_the_rendered_source_and_keeps_that_position() {
+        let content = (0..200)
+            .map(|i| format!("## SECTION {i:04}\n\nPlain paragraph {i:04}.\n\n"))
+            .collect::<String>();
+        let (_temp, mut app) = test_app(&content);
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        app.state.theme.apply_to(&ctx);
+        app.set_ui_probe(true);
+        let mut number = 0;
+        for _ in 0..12 {
+            interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+        let bar = &snapshot["regions"]["preview_scrollbar"];
+        let n = |i: usize| bar[i].as_f64().unwrap() as f32;
+        let from = egui::pos2(n(0) + n(2) / 2.0, n(1) + 5.0);
+        let to = egui::pos2(from.x, n(1) + n(3) * 0.53);
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(from)],
+        );
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(from, true));
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(to, false));
+        let mut frame = interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        for _ in 0..8 {
+            frame = interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        let preview = first_visible_preview_section(&frame);
+        assert!(
+            (50..150).contains(&preview),
+            "preview was at section {preview}"
+        );
+        let (id, editor_rect, galley) = app.editor_sync_geometry.as_ref().unwrap();
+        assert_eq!(*id, app.state.active_document().unwrap().id);
+        let line = line_for_editor_y(
+            app.synced_scroll_y - f32::from(PANE_SCROLL_MARGIN + EDITOR_TEXT_MARGIN),
+            galley,
+        );
+        assert!(
+            (line / 4).abs_diff(preview) < 8,
+            "preview at {preview}, editor line {line}, viewport {editor_rect:?}"
+        );
+        assert_eq!(app.state.active_document().unwrap().content, content);
+    }
+
+    #[test]
+    fn held_editor_selection_autoscrolls_both_edges_without_fresh_motion() {
+        let content = (0..400)
+            .map(|i| format!("line number {i:04}\n"))
+            .collect::<String>();
+        let (_temp, mut app) = test_app(&content);
+        app.state.mode = EditorMode::Edit;
+        let ctx = egui::Context::default();
+        let mut number = 0;
+        for _ in 0..4 {
+            interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        let viewport = app.editor_sync_geometry.as_ref().unwrap().1;
+        let start = egui::pos2(viewport.left() + 100.0, viewport.center().y);
+        let below = egui::pos2(start.x, viewport.bottom() + 18.0);
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(start, true));
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(below)],
+        );
+        let widget = ctx.dragged_id().expect("TextEdit owns the selection drag");
+        let end = |ctx: &egui::Context| {
+            egui::TextEdit::load_state(ctx, widget)
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+                .primary
+                .index
+        };
+        let before = (app.synced_scroll_y, end(&ctx));
+        for _ in 0..12 {
+            interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        assert!(app.synced_scroll_y > before.0 + 20.0 && end(&ctx) > before.1);
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(below, false));
+        // Start another selection after the first, now part-way down the file.
+        let above = egui::pos2(start.x, viewport.top() - 18.0);
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(start, true));
+        interaction_frame(
+            &mut app,
+            &ctx,
+            &mut number,
+            vec![egui::Event::PointerMoved(above)],
+        );
+        let before = (app.synced_scroll_y, end(&ctx));
+        for _ in 0..10 {
+            interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        assert!(app.synced_scroll_y < before.0 - 20.0 && end(&ctx) < before.1);
+        interaction_frame(&mut app, &ctx, &mut number, pointer_button(above, false));
+        let released = app.synced_scroll_y;
+        for _ in 0..4 {
+            interaction_frame(&mut app, &ctx, &mut number, vec![]);
+        }
+        assert_eq!(app.synced_scroll_y, released);
+        assert_eq!(app.state.active_document().unwrap().content, content);
     }
 
     fn first_visible_preview_section(output: &egui::FullOutput) -> usize {

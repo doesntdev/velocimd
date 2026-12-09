@@ -2,7 +2,10 @@
 //! are culled. Plain paragraphs retain parsed text and their actual galley;
 //! interactive/complex blocks deliberately use CommonMarkViewer::show (which
 //! reparses that visible block). Its hidden scrollable API is not used.
-use super::{PREVIEW_FRAME_MARGIN, PreviewSyncAnchor, PreviewSyncTarget, scroll_preview_line};
+use super::{
+    EditorScrollTarget, PREVIEW_FRAME_MARGIN, PreviewSyncAnchor, PreviewSyncTarget,
+    scroll_preview_line,
+};
 use crate::{mermaid::MermaidRenderCache, theme::DesignTokens};
 use eframe::egui;
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -697,6 +700,23 @@ impl PreviewRenderer {
             }
         }
         self.heights = Heights::from_blocks(&self.blocks);
+    }
+
+    pub(super) fn source_position_at(&self, y: f32) -> EditorScrollTarget {
+        let index = self.heights.block_at(y.max(0.0));
+        let Some(block) = self.blocks.get(index) else {
+            return EditorScrollTarget::Start;
+        };
+        // Invert the block/line mapping without laying out any offscreen text.
+        let start = self.heights.prefix(index) + block.content_inset;
+        let lines = block.segment.line_count.max(1);
+        let height = (block.height - block.content_inset).max(1.0);
+        let position = ((y - start) / height).clamp(0.0, 1.0) * lines as f32;
+        let line = (position as usize).min(lines - 1);
+        EditorScrollTarget::Source {
+            line: block.segment.start_line + line,
+            fraction: (position - line as f32).clamp(0.0, 1.0),
+        }
     }
 
     fn show_cached(
