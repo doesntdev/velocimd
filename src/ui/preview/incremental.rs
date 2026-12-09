@@ -67,32 +67,8 @@ impl PreviewRenderer {
                 return false;
             }
         }
-        // Block count/IDs and all unaffected layouts are unchanged. Rebase-only
-        // bookkeeping scales with blocks, not their source bytes. No hashes or
-        // reparsing of unchanged block contents occur here.
-        self.retained.clear();
-        self.retained_bytes = 0;
-        self.pending_images.clear();
-        self.pending_image_set.clear();
-        self.refinement = 0;
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            let bytes = block.galley.as_ref().map_or(0, |g| g.job.text.len())
-                + block.fragments.as_ref().map_or(0, PlainFragments::bytes);
-            if bytes > 0 {
-                self.retained.push_back(i);
-                self.retained_bytes += bytes;
-            }
-            if !block.segment.images.is_empty() {
-                self.pending_images.push_back(i);
-                self.pending_image_set.insert(i);
-            }
-            if !block.measured
-                && let Some(key) = &self.layout_key
-            {
-                block.height = estimated_height(block, key);
-            }
-        }
-        self.heights = Heights::from_blocks(&self.blocks);
+        // Each admitted delta replaced exactly one parser-certified plain block.
+        // Block IDs and image membership did not change, even in a multi-edit batch.
         self.identity = Some((id, after));
         true
     }
@@ -143,6 +119,8 @@ impl PreviewRenderer {
         segment.start_line += old.start_line;
         segment.source_range.start += old.source_range.start;
         segment.source_range.end += old.source_range.start;
+        let before_bytes = block.galley.as_ref().map_or(0, |g| g.job.text.len())
+            + block.fragments.as_ref().map_or(0, PlainFragments::bytes);
         block.fingerprint = hash((&segment.kind, &segment.embedded_mermaids));
         block.galley = None;
         if segment.plain.as_ref().unwrap().len() > PLAIN_FRAGMENT_BYTES {
@@ -154,6 +132,22 @@ impl PreviewRenderer {
         }
         block.measured = false;
         block.segment = segment;
+        let after_bytes = block.fragments.as_ref().map_or(0, PlainFragments::bytes);
+        self.retained_bytes -= before_bytes - after_bytes;
+        if before_bytes > 0 && after_bytes == 0 {
+            self.retained.retain(|&old| old != index);
+        }
+        if let Some(key) = &self.layout_key {
+            let estimate = estimated_height(block, key);
+            self.heights.add(index, estimate - block.height);
+            block.height = estimate;
+        }
+        self.refinement = self.refinement.min(index);
+        if edit.bytes.len() == edit.inserted.len()
+            && edit.removed_newlines == edit.inserted_newlines
+        {
+            return true;
+        }
         for block in &mut self.blocks[index + 1..] {
             block.segment.source_range.start = rebase(
                 block.segment.source_range.start,
@@ -203,6 +197,41 @@ mod tests {
             renderer.identity = Some((1, revision));
         }
         assert_full(renderer, source);
+    }
+
+    #[test]
+    fn speed_preview_local_edit_matches_full_and_leaves_other_cache_entries_alone() {
+        let prefix = "Ordinary editable café paragraph\r\n\r\n";
+        let mut source = format!(
+            "{prefix}![local](example.png)\n\n[there][id]\n\n[^one]: note\n\nreference[^one]\n\n- item\n\n```mermaid\ngraph TD\nA-->B\n```\n\n[id]: /test\n"
+        );
+        let mut renderer = initialized(&source);
+        // Model an image whose loader already signalled and whose actual size is known.
+        let image = renderer
+            .blocks
+            .iter()
+            .position(|b| !b.segment.images.is_empty())
+            .unwrap();
+        renderer.pending_images.clear();
+        renderer.pending_image_set.clear();
+        renderer.blocks[image].measured = true;
+        let previous_image = (renderer.blocks[image].id, renderer.blocks[image].height);
+        let mut lines = LineMetadata::from_content(&source);
+        let mut edit = RecordingBuffer::new(&mut source, &mut lines);
+        edit.insert_text("猫", 2);
+        edit.delete_char_range(4..6);
+        assert!(renderer.apply_edits(1, 0, 1, &edit.finish()));
+        assert_full(&renderer, &source);
+        assert_eq!(
+            (renderer.blocks[image].id, renderer.blocks[image].height),
+            previous_image
+        );
+        assert!(
+            renderer.pending_images.is_empty(),
+            "edits to plain text must not re-enqueue an unrelated settled image"
+        );
+        let total = renderer.blocks.iter().map(|b| b.height).sum::<f32>();
+        assert!((renderer.heights.prefix(renderer.blocks.len()) - total).abs() < 0.5);
     }
 
     #[test]

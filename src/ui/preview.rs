@@ -735,9 +735,9 @@ impl PreviewRenderer {
                 let overscan = clip.height().clamp(100.0, 800.0) * 0.5;
                 let anchor_index = self.heights.block_at((clip.top() - origin.y).max(0.0));
                 let anchor_prefix = self.heights.prefix(anchor_index);
-                // Refine a finite, fixed-size batch per frame. Estimates must
-                // eventually become a real extent even if the user jumps over
-                // unvisited blocks. This is not a full-document warm layout.
+                // Refine estimates on frames that already exist. Measuring distant
+                // ordinary text must not itself generate the next frame. A jump
+                // measures its own destination below; an image loader wakes the UI.
                 let mut rendered = Vec::new();
                 let refine = self.refinement_frame != Some(ui.ctx().cumulative_frame_nr());
                 self.refinement_frame = Some(ui.ctx().cumulative_frame_nr());
@@ -773,9 +773,6 @@ impl PreviewRenderer {
                     } else {
                         break;
                     }
-                }
-                if self.refinement < self.blocks.len() {
-                    ui.ctx().request_repaint();
                 }
                 // Offscreen refinement changes the document coordinate prefix,
                 // not the user's source anchor. Paint with that same correction
@@ -1102,7 +1099,9 @@ impl PreviewRenderer {
                 .as_ref()
                 .is_none_or(|fragments| fragments.complete);
             self.heights.add(index, delta);
-            ui.ctx().request_repaint();
+            if ui.is_visible() {
+                ui.ctx().request_repaint();
+            }
         }
         height
     }
@@ -1221,6 +1220,47 @@ mod tests {
             }));
         }
         output.unwrap()
+    }
+
+    #[test]
+    fn speed_preview_stationary_and_jump() {
+        let ctx = egui::Context::default();
+        let mut renderer = PreviewRenderer::default();
+        let mut source = String::from("# START MARKER\n\n");
+        for i in 0..4000 {
+            use std::fmt::Write as _;
+            writeln!(
+                source,
+                "Plain paragraph {i} describing this particular row.\n"
+            )
+            .unwrap();
+        }
+        source.push_str("# END MARKER");
+        let mut top = frame(&ctx, &mut renderer, &source, 1, 500.0, None, None).0;
+        for _ in 0..6 {
+            top = frame(&ctx, &mut renderer, &source, 1, 500.0, None, None).0;
+        }
+        assert!(text_position(&top, "START MARKER").is_some());
+        assert!(!renderer.blocks.last().unwrap().measured);
+        assert!(
+            top.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                > std::time::Duration::from_secs(1),
+            "distant text alone scheduled another frame"
+        );
+        let target = Some(PreviewSyncTarget {
+            line: source.lines().count() - 1,
+            anchor: PreviewSyncAnchor::Top,
+        });
+        let mut end = frame(&ctx, &mut renderer, &source, 1, 500.0, target, None).0;
+        for _ in 0..3 {
+            end = frame(&ctx, &mut renderer, &source, 1, 500.0, target, None).0;
+        }
+        assert!(text_position(&end, "END MARKER").is_some());
+        assert!(!end.platform_output.requested_discard());
+        assert!(
+            !renderer.blocks[2000].measured,
+            "jump should not require measuring the middle"
+        );
     }
 
     #[test]
