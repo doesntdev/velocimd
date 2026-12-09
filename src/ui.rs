@@ -43,15 +43,12 @@ const APP_PADDING: i8 = 10;
 const PANE_SCROLL_MARGIN: i8 = 8;
 const PREVIEW_FRAME_MARGIN: i8 = 14;
 const EDITOR_TEXT_MARGIN: i8 = 12;
-const HEADER_HORIZONTAL_PADDING: f32 = 10.0;
-const HEADER_TOP_PADDING: f32 = 2.0;
+// Including the inside stroke, panel content is inset by 8 points
+// horizontally and 5 points vertically.
+const CHROME_INNER_MARGIN: egui::Margin = egui::Margin::symmetric(7, 4);
 const HEADER_VERSION_GAP: f32 = 1.0;
-const HEADER_BOTTOM_PADDING: f32 = 6.0;
 const HEADER_CONTROL_HEIGHT: f32 = 30.0;
-const COMMAND_BAR_HORIZONTAL_PADDING: f32 = 8.0;
-const COMMAND_BAR_VERTICAL_PADDING: f32 = 5.0;
 const COMMAND_BAR_CONTROL_HEIGHT: f32 = 28.0;
-const COMMAND_BAR_HEIGHT: f32 = COMMAND_BAR_CONTROL_HEIGHT + COMMAND_BAR_VERTICAL_PADDING * 2.0;
 #[cfg(target_arch = "wasm32")]
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(450);
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(900);
@@ -482,6 +479,8 @@ impl VelocimdApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let tokens = self.tokens();
+        let frame = panel_frame(tokens).inner_margin(CHROME_INNER_MARGIN);
+        let margin = frame.total_margin();
         let narrow = ui.available_width() < 720.0;
         let status_height = if narrow && self.status_message.is_some() {
             18.0 + ui.spacing().item_spacing.y
@@ -493,83 +492,71 @@ impl VelocimdApp {
             egui::FontId::proportional(10.0),
             tokens.text_muted,
         );
-        let controls_top = HEADER_TOP_PADDING + version.size().y + HEADER_VERSION_GAP;
-        let height = controls_top + HEADER_CONTROL_HEIGHT + status_height + HEADER_BOTTOM_PADDING;
-        let (rect, _) = ui.allocate_exact_size(
+        let version_height = version.size().y + HEADER_VERSION_GAP;
+        let height = version_height + HEADER_CONTROL_HEIGHT + status_height + margin.sum().y;
+        let (slot, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
-        let rect = chrome_bounds(rect);
+        let bounds = chrome_bounds(slot);
+        let rect = bounds.with_min_y(bounds.top() + version_height);
 
-        if ui.is_rect_visible(rect) {
-            ui.painter().rect_filled(rect, 0, tokens.chrome_bg);
-        }
-
+        // The version stays above the tabs without changing their panel inset.
         self.ui_probe.region("top_bar", rect);
-        let padded = rect.shrink2(egui::vec2(HEADER_HORIZONTAL_PADDING, 0.0));
         let version_rect = egui::Align2::RIGHT_TOP.anchor_size(
-            egui::pos2(padded.right(), rect.top() + HEADER_TOP_PADDING),
+            egui::pos2(bounds.right() - margin.right, bounds.top()),
             version.size(),
         );
         ui.painter()
-            .with_clip_rect(padded)
+            .with_clip_rect(bounds.with_max_y(rect.top()))
             .galley(version_rect.min, version, tokens.text_muted);
         self.ui_probe.region("version", version_rect);
-        let content_rect = padded
-            .with_min_y(rect.top() + controls_top)
-            .with_max_y(rect.bottom() - HEADER_BOTTOM_PADDING);
 
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(content_rect)
-                .layout(if narrow {
-                    egui::Layout::top_down(egui::Align::Min)
-                } else {
-                    egui::Layout::left_to_right(egui::Align::Center)
-                }),
-            |ui| {
-                ui.set_clip_rect(content_rect);
-                ui.set_height(content_rect.height());
-                ui.horizontal_centered(|ui| {
-                    ui.set_height(HEADER_CONTROL_HEIGHT);
-                    let logo_rect = ui
-                        .allocate_exact_size(
-                            egui::vec2(44.0, HEADER_CONTROL_HEIGHT),
-                            egui::Sense::hover(),
-                        )
-                        .0;
-                    paint_logo(
-                        ui.painter(),
-                        logo_rect.translate(egui::vec2(0.0, 1.0)),
-                        tokens.accent,
-                        tokens.text,
-                    );
-                    ui.add_space(8.0);
-                    self.folder_tabs(ui, ctx);
+        let controls = |ui: &mut egui::Ui, app: &mut Self| {
+            let logo_rect = ui
+                .allocate_exact_size(
+                    egui::vec2(44.0, HEADER_CONTROL_HEIGHT),
+                    egui::Sense::hover(),
+                )
+                .0;
+            paint_logo(
+                ui.painter(),
+                logo_rect.translate(egui::vec2(0.0, 1.0)),
+                tokens.accent,
+                tokens.text,
+            );
+            ui.add_space(8.0);
+            app.folder_tabs(ui, ctx);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !narrow && let Some(status) = &self.status_message {
-                            ui.horizontal(|ui| {
-                                ui.set_height(HEADER_CONTROL_HEIGHT);
-                                let rect = ui
-                                    .allocate_exact_size(
-                                        egui::vec2(16.0, 16.0),
-                                        egui::Sense::hover(),
-                                    )
-                                    .0;
-                                paint_icon(ui, Icon::Check, rect.shrink(2.0), tokens.success);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(status)
-                                            .small()
-                                            .color(tokens.text_muted),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
+            if !narrow && let Some(status) = &app.status_message {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(HEADER_CONTROL_HEIGHT);
+                        let rect = ui
+                            .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover())
+                            .0;
+                        paint_icon(ui, Icon::Check, rect.shrink(2.0), tokens.success);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(status).small().color(tokens.text_muted),
+                            )
+                            .truncate(),
+                        );
                     });
                 });
+            }
+        };
+        show_chrome_panel(
+            ui,
+            rect,
+            frame,
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), HEADER_CONTROL_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| controls(ui, self),
+                );
                 if narrow && let Some(status) = &self.status_message {
                     ui.add(
                         egui::Label::new(
@@ -585,11 +572,12 @@ impl VelocimdApp {
 
     fn command_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let tokens = self.tokens();
+        let frame = panel_frame(tokens).inner_margin(CHROME_INNER_MARGIN);
+        let margin = frame.total_margin().sum();
         let narrow = ui.available_width() < 720.0;
         let spacing = ui.spacing().item_spacing;
-        let content_width = (chrome_bounds(ui.available_rect_before_wrap()).width()
-            - COMMAND_BAR_HORIZONTAL_PADDING * 2.0)
-            .max(0.0);
+        let content_width =
+            (chrome_bounds(ui.available_rect_before_wrap()).width() - margin.x).max(0.0);
         let columns = ((content_width + spacing.x) / (30.0 + spacing.x))
             .floor()
             .max(1.0) as usize;
@@ -598,30 +586,22 @@ impl VelocimdApp {
         } else {
             1
         };
-        let height =
-            COMMAND_BAR_HEIGHT + (rows - 1) as f32 * (COMMAND_BAR_CONTROL_HEIGHT + spacing.y);
+        let height = COMMAND_BAR_CONTROL_HEIGHT
+            + margin.y
+            + (rows - 1) as f32 * (COMMAND_BAR_CONTROL_HEIGHT + spacing.y);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
             egui::Sense::hover(),
         );
         let rect = chrome_bounds(rect);
 
-        if ui.is_rect_visible(rect) {
-            ui.painter().rect_filled(rect, 0, tokens.chrome_bg);
-        }
-
         self.ui_probe.region("command_bar", rect);
-        let content_rect = rect.shrink2(egui::vec2(
-            COMMAND_BAR_HORIZONTAL_PADDING,
-            COMMAND_BAR_VERTICAL_PADDING,
-        ));
-
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(content_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(narrow)),
+        show_chrome_panel(
+            ui,
+            rect,
+            frame,
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(narrow),
             |ui| {
-                ui.set_clip_rect(content_rect);
                 if narrow {
                     ui.set_row_height(COMMAND_BAR_CONTROL_HEIGHT);
                 } else {
@@ -675,7 +655,7 @@ impl VelocimdApp {
                             badge.min + egui::vec2(2.0, 5.0),
                             egui::vec2(7.0, 5.0),
                         );
-                        ui.painter().rect_filled(badge, 2, tokens.chrome_bg);
+                        ui.painter().rect_filled(badge, 2, tokens.panel_bg);
                         ui.painter().rect_filled(body, 1, tokens.accent);
                         ui.painter().rect_stroke(
                             egui::Rect::from_min_size(
@@ -839,13 +819,8 @@ impl VelocimdApp {
         let outer_size = egui::vec2(available_width, text_height);
         let (outer_rect, outer_response) = ui.allocate_exact_size(outer_size, egui::Sense::hover());
         let painter = ui.painter_at(outer_rect);
-        painter.rect_filled(outer_rect, 6, tokens.panel_bg);
-        painter.rect_stroke(
-            outer_rect,
-            6,
-            egui::Stroke::new(1.0_f32, tokens.border),
-            egui::StrokeKind::Inside,
-        );
+        let frame = panel_frame(tokens);
+        painter.add(frame.paint(outer_rect - frame.total_margin()));
 
         let gutter_rect = egui::Rect::from_min_size(
             outer_rect.min,
@@ -1702,6 +1677,31 @@ fn chrome_bounds(rect: egui::Rect) -> egui::Rect {
     // Match the painted pane frames, which sit inside the scroll-area gutter.
     let inset = f32::from(PANE_SCROLL_MARGIN).min(rect.width() * 0.5);
     rect.shrink2(egui::vec2(inset, 0.0))
+}
+
+fn panel_frame(tokens: DesignTokens) -> egui::Frame {
+    egui::Frame::new()
+        .fill(tokens.panel_bg)
+        .stroke(egui::Stroke::new(1.0, tokens.border))
+        .corner_radius(6)
+}
+
+fn show_chrome_panel(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    frame: egui::Frame,
+    layout: egui::Layout,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let content_rect = rect - frame.total_margin();
+    if ui.is_rect_visible(rect) {
+        ui.painter().add(frame.paint(content_rect));
+    }
+    // The caller already reserved the entire panel; don't allocate it again
+    // from the child controls' bounds (which can grow when tabs overflow).
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(content_rect).layout(layout));
+    content.set_clip_rect(content_rect.intersect(ui.clip_rect()));
+    add_contents(&mut content);
 }
 
 fn consume_theme_shortcuts(input: &mut egui::InputState) -> Option<Command> {

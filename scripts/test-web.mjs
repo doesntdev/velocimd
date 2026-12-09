@@ -74,8 +74,12 @@ try {
     const measured=await probe(page);
     assert.equal(measured.controls.filter(c=>c.id.startsWith('toolbar:')).length,11);
     assert.equal(measured.controls.find(c=>c.id==='toolbar:open-folder').enabled,false);
-    assert.equal(measured.regions.top_bar[3],42);
-    assert.equal(measured.regions.command_bar[3],38);
+    const {top_bar:header, command_bar:commands, version, 'tab_frame:0':tab}=measured.regions;
+    const firstCommand=measured.controls.find(c=>c.id==='toolbar:new').rect;
+    const versionGap=header[1]-version[1]-version[3];
+    assert(versionGap>=0 && versionGap<=2, 'version belongs just above the folder panel');
+    assert(Math.abs((tab[1]-header[1])-(firstCommand[1]-commands[1]))<0.25,
+      'folder tabs and command controls must have the same top inset');
     await writeFile(resolve(evidence,'startup-ui.json'),JSON.stringify(measured,null,2));
     await page.screenshot({path:resolve(evidence,'startup.png')});
   });

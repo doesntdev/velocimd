@@ -67,11 +67,11 @@ impl Icon {
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, active: bool, tooltip: String) -> Response {
-    icon_button_sized(ui, icon, active, tooltip, vec2(30.0, 28.0), 18.0)
+    icon_button_sized(ui, icon, active, tooltip, vec2(30.0, 28.0), 18.0, 0.0)
 }
 
 pub fn compact_icon_button(ui: &mut Ui, icon: Icon, tooltip: String) -> Response {
-    icon_button_sized(ui, icon, false, tooltip, vec2(20.0, 20.0), 14.0)
+    icon_button_sized(ui, icon, false, tooltip, vec2(20.0, 20.0), 14.0, 1.0)
 }
 
 fn icon_button_sized(
@@ -81,6 +81,7 @@ fn icon_button_sized(
     tooltip: String,
     size: Vec2,
     icon_size: f32,
+    frame_inset: f32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
@@ -105,10 +106,10 @@ fn icon_button_sized(
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect.shrink(1.0), 5, fill);
-        painter.rect_stroke(
-            rect.shrink(1.0),
+        painter.rect(
+            rect.shrink(frame_inset),
             5,
+            fill,
             Stroke::new(1.0_f32, stroke_color),
             StrokeKind::Inside,
         );

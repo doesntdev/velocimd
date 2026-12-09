@@ -4,7 +4,7 @@
 //! reparses that visible block). Its hidden scrollable API is not used.
 use super::{
     EditorScrollTarget, PREVIEW_FRAME_MARGIN, PreviewSyncAnchor, PreviewSyncTarget,
-    scroll_preview_line,
+    panel_frame, scroll_preview_line,
 };
 use crate::{mermaid::MermaidRenderCache, theme::DesignTokens};
 use eframe::egui;
@@ -726,10 +726,8 @@ impl PreviewRenderer {
         sync_target: Option<PreviewSyncTarget>,
     ) -> egui::Response {
         ui.style_mut().url_in_tooltip = true;
-        let frame = egui::Frame::new()
+        let frame = panel_frame(tokens)
             .fill(ui.visuals().widgets.noninteractive.bg_fill)
-            .stroke(egui::Stroke::new(1.0_f32, tokens.border))
-            .corner_radius(6)
             .inner_margin(egui::Margin::same(PREVIEW_FRAME_MARGIN));
         // Include the stroke in the horizontal inset so the frame fits the pane.
         let min_size = ui.available_size()

@@ -68,14 +68,13 @@ fn folder_tab_contains_its_own_close_target_and_version_sits_above_the_tabs() {
     let version = rect(&before["regions"]["version"]);
     assert!(version.is_positive() && version.bottom() <= tab.top());
     let top = rect(&before["regions"]["top_bar"]);
-    assert!(version.right() > top.right() - 12.0 && top.contains_rect(version));
     assert!(
-        version.top() - top.top() <= 3.0,
-        "extra space above the version"
+        version.right() > top.right() - 12.0 && version.right() <= top.right(),
+        "version must stay right-aligned above the folder panel"
     );
     assert!(
-        tab.top() - version.bottom() <= 3.0,
-        "extra space above the tabs"
+        (0.0..=2.0).contains(&(top.top() - version.bottom())),
+        "version must sit just outside the folder panel"
     );
     let document_id = app.state.active_document().unwrap().id;
     for pressed in [true, false] {
@@ -164,6 +163,52 @@ fn probe_is_opt_in_read_only_and_observes_changed_frames_only() {
 }
 
 #[test]
+fn tabs_and_command_strip_use_rounded_panels_with_matching_control_insets() {
+    let (_temp, mut app, ctx) = setup();
+    app.set_ui_probe(true);
+    let output = render(&mut app, &ctx, vec![]);
+    let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    let regions = &snapshot["regions"];
+    let header = rect(&regions["top_bar"]);
+    let commands = rect(&regions["command_bar"]);
+    let tab = rect(&regions["tab_frame:0"]);
+    let mode = snapshot["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "toolbar:split" && c["selected"] == true)
+        .unwrap();
+    let mode = rect(&mode["rect"]);
+    let frame_at = |bounds| {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.rect == bounds && !shape.stroke.is_empty() => {
+                    Some(shape)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no visible outline at {bounds:?}"))
+    };
+    let tokens = app.tokens();
+    for panel in [header, commands] {
+        let shape = frame_at(panel);
+        assert_eq!(shape.corner_radius, egui::CornerRadius::same(6));
+        assert_eq!(shape.stroke, egui::Stroke::new(1.0, tokens.border));
+        assert_eq!(shape.stroke_kind, egui::StrokeKind::Inside);
+        assert_eq!(shape.fill, tokens.panel_bg);
+    }
+    assert!(header.bottom() < commands.top(), "panel borders overlap");
+    for (panel, control) in [(header, tab), (commands, mode)] {
+        // Compare each actual painted control outline, not only the larger hit box.
+        let painted = frame_at(control).rect;
+        assert!((painted.top() - panel.top() - 5.0).abs() < 0.25);
+        assert!((panel.bottom() - painted.bottom() - 5.0).abs() < 0.25);
+    }
+}
+
+#[test]
 fn real_response_geometry_order_and_pointer_mode_routing() {
     let (_temp, mut app, ctx) = setup();
     app.set_ui_probe(true);
@@ -208,7 +253,6 @@ fn real_response_geometry_order_and_pointer_mode_routing() {
             assert!(r[0].as_f64().unwrap() > toolbar[index - 1]["rect"][0].as_f64().unwrap());
         }
     }
-    assert_eq!(snapshot["regions"]["command_bar"][3], 38.0);
     for id in ["filename", "tab:0"] {
         assert!(controls.iter().any(|c| c["id"] == id));
     }

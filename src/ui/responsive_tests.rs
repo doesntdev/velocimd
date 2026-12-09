@@ -310,6 +310,7 @@ fn responsive_chrome_keeps_every_command_and_filename_inside_narrow_viewports() 
 #[test]
 fn responsive_tab_strip_is_bounded_and_scrolls_to_the_last_control() {
     let mut h = Harness::new(egui::vec2(320.0, 720.0), "# Tabs");
+    h.app.status_message = Some("Working folder changed".into());
     for index in 0..6 {
         let path = h._temp.path().join(format!("folder-{index}"));
         std::fs::create_dir(&path).unwrap();
@@ -318,6 +319,9 @@ fn responsive_tab_strip_is_bounded_and_scrolls_to_the_last_control() {
     h.settle();
     let viewport = h.region("tabs_viewport");
     assert!(viewport.left() >= 0.0 && viewport.right() <= 320.0);
+    let header = h.region("top_bar");
+    assert!((viewport.top() - header.top() - 5.0).abs() < 0.25);
+    assert!(header.bottom() < h.region("command_bar").top());
     let before = h.snapshot();
     let add_rect = |s: &serde_json::Value| {
         rect(
