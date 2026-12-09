@@ -21,10 +21,7 @@ fn render(
             app.handle_shortcuts(ctx);
             egui::Frame::central_panel(root.style())
                 .inner_margin(egui::Margin::same(APP_PADDING))
-                .show(root, |ui| {
-                    app.top_bar(ui, ctx);
-                    app.workspace(ui, ctx);
-                });
+                .show(root, |ui| app.app_body(ui, ctx));
             app.finish_ui_probe(ctx);
         },
     )
@@ -45,6 +42,36 @@ fn setup() -> (tempfile::TempDir, VelocimdApp, egui::Context) {
 fn rect(value: &serde_json::Value) -> egui::Rect {
     let n = |index: usize| value[index].as_f64().unwrap() as f32;
     egui::Rect::from_min_size(egui::pos2(n(0), n(1)), egui::vec2(n(2), n(3)))
+}
+
+fn control_rect(app: &VelocimdApp, id: &str) -> egui::Rect {
+    let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    let control = snapshot["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|control| control["id"] == id)
+        .unwrap_or_else(|| panic!("missing control {id}"));
+    rect(&control["rect"])
+}
+
+fn click_at(app: &mut VelocimdApp, ctx: &egui::Context, pos: egui::Pos2) {
+    for pressed in [true, false] {
+        render(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    render(app, ctx, vec![]);
 }
 
 #[test]
@@ -77,21 +104,7 @@ fn folder_tab_contains_its_own_close_target_and_version_sits_above_the_tabs() {
         "version must sit just outside the folder panel"
     );
     let document_id = app.state.active_document().unwrap().id;
-    for pressed in [true, false] {
-        render(
-            &mut app,
-            &ctx,
-            vec![
-                egui::Event::PointerMoved(close.center()),
-                egui::Event::PointerButton {
-                    pos: close.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
+    click_at(&mut app, &ctx, close.center());
     assert_eq!(app.state.folder_tabs.len(), 1);
     assert_eq!(
         app.state.folder_tabs[0].path,
@@ -120,14 +133,75 @@ fn folder_highlight_tracks_the_file_not_the_last_browsed_folder() {
         .map(|c| c["id"].as_str().unwrap())
         .collect();
     assert_eq!(selected, ["tab:1"]);
-    app.state.close_folder_tab_at(1);
+}
+
+#[test]
+fn closing_the_active_folder_through_its_x_saves_and_restores_the_previous_note() {
+    let (temp, mut app, ctx) = setup();
+    let previous = temp.path().join("Previous.md");
+    fs::write(&previous, "previous text").unwrap();
+    assert!(app.state.open_file(previous.clone()));
+    let other = temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let current = other.join("Current.md");
+    fs::write(&current, "before edit").unwrap();
+    assert!(app.state.open_file(current.clone()));
+    app.state
+        .active_document_mut()
+        .unwrap()
+        .set_content("after edit\r\n".into());
+    app.set_ui_probe(true);
     render(&mut app, &ctx, vec![]);
-    let closed: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
-    assert!(rect(&closed["regions"]["document_folder"]).is_positive());
+    let close = control_rect(&app, "tab-close:1");
+    click_at(&mut app, &ctx, close.center());
+    assert_eq!(fs::read(&current).unwrap(), b"after edit\r\n");
     assert_eq!(
-        app.state.folder_tabs.len(),
-        2,
-        "the closed tab must stay closed"
+        app.state.active_document().unwrap().path,
+        Some(previous.canonicalize().unwrap())
+    );
+    assert_eq!(app.state.folder_tabs.len(), 1);
+    assert!(
+        !app.state
+            .documents
+            .iter()
+            .any(|doc| doc.path.as_deref() == Some(current.canonicalize().unwrap().as_path()))
+    );
+    assert!(
+        control_rect(&app, "tab-close:0").is_positive(),
+        "remaining tab still has its X"
+    );
+}
+
+#[test]
+fn closing_the_last_folder_shows_only_the_open_folder_action_in_the_workspace() {
+    let (temp, mut app, ctx) = setup();
+    app.state.documents.clear();
+    let path = temp.path().join("Last.md");
+    fs::write(&path, "last note").unwrap();
+    assert!(app.state.open_file(path));
+    app.set_ui_probe(true);
+    render(&mut app, &ctx, vec![]);
+    let close = control_rect(&app, "tab-close:0");
+    click_at(&mut app, &ctx, close.center());
+    assert!(app.state.folder_tabs.is_empty());
+    assert!(app.state.working_folder.is_none());
+    assert!(app.state.active_document().is_none());
+    let snapshot: serde_json::Value = serde_json::from_str(&app.ui_snapshot()).unwrap();
+    assert!(snapshot["regions"].get("editor").is_none());
+    assert!(snapshot["regions"].get("preview").is_none());
+    let workspace = rect(&snapshot["regions"]["workspace"]);
+    let button = control_rect(&app, "open-working-folder");
+    assert!(workspace.contains_rect(button));
+    assert!(button.center().distance(workspace.center()) < 1.0);
+
+    let session = temp.path().join("state.json");
+    app.state.save_to(&session).unwrap();
+    let restored = VelocimdApp::from_state(AppState::load_from(&session).unwrap());
+    assert!(restored.state.active_folder_path().is_none());
+    assert!(restored.state.active_document().is_none());
+    assert!(
+        restored.working_folder_prompted,
+        "don't reopen the picker on restart"
     );
 }
 

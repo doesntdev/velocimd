@@ -14,12 +14,9 @@ struct ChromeTab {
 }
 
 impl VelocimdApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn document_folder(&self) -> Option<&Path> {
-        self.state.active_document()?.path.as_deref()?.parent()
-    }
-
     fn chrome_tabs(&self) -> Vec<ChromeTab> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let active = self.state.focused_folder_tab();
         #[cfg(not(target_arch = "wasm32"))]
         return self
             .state
@@ -30,11 +27,7 @@ impl VelocimdApp {
                 index,
                 title: folder_title(&tab.path),
                 hover: tab.path.display().to_string(),
-                active: self
-                    .document_folder()
-                    .map_or(index == self.state.active_folder_tab, |folder| {
-                        tab.path.as_path() == folder
-                    }),
+                active: active == Some(index),
                 path: tab.path.clone(),
                 width: 0.0,
             })
@@ -57,16 +50,7 @@ impl VelocimdApp {
     pub(super) fn folder_tabs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let tokens = self.tokens();
         let mut tabs = self.chrome_tabs();
-        // Closing a navigation tab does not close the document. Its actual
-        // folder stays visible until another document becomes active.
-        #[cfg(not(target_arch = "wasm32"))]
-        let document_folder = self
-            .document_folder()
-            .filter(|_| !tabs.iter().any(|tab| tab.active))
-            .map(|folder| (folder_title(folder), folder.display().to_string()));
-        #[cfg(target_arch = "wasm32")]
-        let document_folder: Option<(String, String)> = None;
-        let can_close = tabs.len() > 1;
+        let can_close = cfg!(not(target_arch = "wasm32")) || tabs.len() > 1;
         let close_width = if can_close { 24.0 } else { 0.0 };
         let mut close_requested = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -84,12 +68,8 @@ impl VelocimdApp {
                     .x
             })
         };
-        let document_folder_width = document_folder.as_ref().map_or(0.0, |(title, _)| {
-            (label_width(ui, title) + padding).max(132.0) + spacing
-        });
         let needed_width = 30.0
             + spacing
-            + document_folder_width
             + tabs
                 .iter_mut()
                 .map(|tab| {
@@ -101,12 +81,7 @@ impl VelocimdApp {
         let active_tab = tabs
             .iter()
             .find(|tab| tab.active)
-            .map(|tab| egui::Id::new((tab.index, &tab.hover)))
-            .or_else(|| {
-                document_folder
-                    .as_ref()
-                    .map(|(_, path)| egui::Id::new(path))
-            });
+            .map(|tab| egui::Id::new((tab.index, &tab.hover)));
         let reveal_id = ui.make_persistent_id("active_tab_reveal");
         let reveal_state = (scroll_tabs, active_tab);
         let reveal_active = ctx.data_mut(|data| {
@@ -166,7 +141,7 @@ impl VelocimdApp {
                                     if response.clicked() {
                                         #[cfg(not(target_arch = "wasm32"))]
                                         {
-                                            self.state.active_folder_tab = tab.index;
+                                            self.state.select_folder_tab_at(tab.index);
                                             self.persist_state();
                                         }
                                         #[cfg(target_arch = "wasm32")]
@@ -218,30 +193,6 @@ impl VelocimdApp {
                             .scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
                     }
                 }
-                if let Some((title, path)) = document_folder {
-                    let size = egui::vec2(document_folder_width - spacing, HEADER_CONTROL_HEIGHT);
-                    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    if reveal_active {
-                        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
-                    }
-                    response.on_hover_text(path);
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, 6, tokens.panel_bg_active);
-                    painter.rect_stroke(
-                        rect,
-                        6,
-                        egui::Stroke::new(1.0, tokens.border_active),
-                        egui::StrokeKind::Inside,
-                    );
-                    painter.text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        title,
-                        font.clone(),
-                        tokens.text,
-                    );
-                    self.ui_probe.region("document_folder", rect);
-                }
                 let add = icon_button(
                     ui,
                     Icon::Plus,
@@ -289,8 +240,7 @@ impl VelocimdApp {
                 self.open_markdown_file(ctx, path);
             }
             if let Some(index) = close_requested {
-                self.state.close_folder_tab_at(index);
-                self.persist_state();
+                self.close_folder_tab(ctx, index);
             }
         }
         #[cfg(target_arch = "wasm32")]

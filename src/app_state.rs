@@ -25,11 +25,16 @@ thread_local! {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub documents: Vec<Document>,
+    /// Equal to `documents.len()` when no document is selected.
     pub active_document: usize,
     #[serde(default)]
     pub folder_tabs: Vec<FolderTab>,
     #[serde(default)]
     pub active_folder_tab: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folder_history: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    document_history: Vec<u64>,
     pub mode: EditorMode,
     #[serde(default = "default_split_ratio")]
     pub split_ratio: f32,
@@ -59,6 +64,10 @@ pub(crate) struct PersistedAppState {
     folder_tabs: Vec<FolderTab>,
     #[serde(default)]
     active_folder_tab: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folder_history: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    document_history: Vec<u64>,
     #[serde(default)]
     mode: EditorMode,
     #[serde(default = "default_split_ratio")]
@@ -101,6 +110,8 @@ impl PersistedAppState {
             active_document: state.active_document,
             folder_tabs: state.folder_tabs.clone(),
             active_folder_tab: state.active_folder_tab,
+            folder_history: state.folder_history.clone(),
+            document_history: state.document_history.clone(),
             mode: state.mode,
             split_ratio: normalize_split_ratio(state.split_ratio),
             command_palette_open: false,
@@ -113,9 +124,11 @@ impl PersistedAppState {
     }
 
     fn into_state(self) -> AppState {
-        let active = self
-            .active_document
-            .min(self.documents.len().saturating_sub(1));
+        let active = if self.active_document <= self.documents.len() {
+            self.active_document
+        } else {
+            self.documents.len().saturating_sub(1)
+        };
         AppState {
             documents: self
                 .documents
@@ -123,9 +136,11 @@ impl PersistedAppState {
                 .enumerate()
                 .map(|(index, document)| document.restore(index == active))
                 .collect(),
-            active_document: self.active_document,
+            active_document: active,
             folder_tabs: self.folder_tabs,
             active_folder_tab: self.active_folder_tab,
+            folder_history: self.folder_history,
+            document_history: self.document_history,
             mode: self.mode,
             split_ratio: normalize_split_ratio(self.split_ratio),
             command_palette_open: self.command_palette_open,
@@ -236,6 +251,8 @@ impl AppState {
             active_document: 0,
             folder_tabs: Vec::new(),
             active_folder_tab: 0,
+            folder_history: Vec::new(),
+            document_history: Vec::new(),
             mode: EditorMode::Split,
             split_ratio: default_split_ratio(),
             command_palette_open: false,
@@ -261,6 +278,11 @@ impl AppState {
         let mut state = persisted.into_state().normalized();
         state.storage_path = Some(path.to_path_buf());
         Ok(state)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn restored_session(&self) -> bool {
+        self.storage_path.is_some()
     }
 
     /// Save the app state to the config file.
@@ -329,6 +351,17 @@ impl AppState {
         self.documents.get_mut(self.active_document)
     }
 
+    fn activate_document_at(&mut self, index: usize) -> bool {
+        if !self.ensure_document_loaded(index) {
+            return false;
+        }
+        self.active_document = index;
+        let id = self.documents[index].id;
+        self.document_history.retain(|entry| *entry != id);
+        self.document_history.push(id);
+        true
+    }
+
     /// Hydrate once. On failure detach the unavailable file as in legacy restore;
     /// never expose an unloaded placeholder to any writer.
     pub fn ensure_document_loaded(&mut self, index: usize) -> bool {
@@ -368,7 +401,7 @@ impl AppState {
             format!("Untitled-{number}.md"),
             "# Untitled\n\nStart writing.\n",
         ));
-        self.active_document = self.documents.len() - 1;
+        self.activate_document_at(self.documents.len() - 1);
     }
 
     pub fn close_tab(&mut self) {
@@ -380,7 +413,8 @@ impl AppState {
             return;
         }
 
-        self.documents.remove(index);
+        let removed = self.documents.remove(index);
+        self.document_history.retain(|id| *id != removed.id);
         if self.active_document > index {
             self.active_document -= 1;
         } else if self.active_document >= self.documents.len() {
@@ -391,28 +425,25 @@ impl AppState {
 
     pub fn open_file(&mut self, path: PathBuf) -> bool {
         let path = fs::canonicalize(&path).unwrap_or(path);
-        if let Some(index) = self
+        let index = if let Some(index) = self
             .documents
             .iter()
             .position(|document| document.path.as_ref() == Some(&path))
         {
-            self.active_document = index;
-            if !self.ensure_document_loaded(index) {
+            index
+        } else {
+            let Some(content) = read_document_content(&path) else {
                 return false;
-            }
-            self.remember_recent_file(path);
-            return true;
-        }
-
-        let Some(content) = read_document_content(&path) else {
-            return false;
+            };
+            self.documents
+                .push(Document::from_path(path.clone(), content));
+            self.documents.len() - 1
         };
-
-        let document = Document::from_path(path.clone(), content);
-        self.documents.push(document);
-        self.active_document = self.documents.len() - 1;
+        if !self.activate_document_at(index) {
+            return false;
+        }
         if let Some(parent) = path.parent() {
-            let _ = self.add_folder_tab(parent.to_path_buf());
+            self.register_folder_tab(parent.to_path_buf());
         }
         self.remember_recent_file(path);
         true
@@ -520,7 +551,13 @@ impl AppState {
     pub fn execute(&mut self, command: Command) {
         match command {
             Command::NewTab => self.new_tab(),
-            Command::CloseFolderTab => self.close_folder_tab_at(self.active_folder_tab),
+            Command::CloseFolderTab => {
+                if let Some(index) = self.focused_folder_tab()
+                    && let Err(error) = self.close_folder_tab_at(index)
+                {
+                    log::warn!("{error}");
+                }
+            }
             Command::TogglePalette => self.command_palette_open = !self.command_palette_open,
             Command::SetMode(mode) => self.mode = mode,
             Command::CycleMode => self.mode = self.mode.next(),
@@ -550,7 +587,7 @@ impl AppState {
 
         let path = fs::canonicalize(&path).unwrap_or(path);
         self.working_folder = Some(path.clone());
-        let _ = self.add_folder_tab(path);
+        self.register_folder_tab(path);
         true
     }
 
@@ -558,36 +595,174 @@ impl AppState {
         if fs::create_dir_all(&path).is_err() {
             return false;
         }
-
         let path = fs::canonicalize(&path).unwrap_or(path);
-        if let Some(index) = self
-            .folder_tabs
-            .iter()
-            .position(|folder_tab| folder_tab.path == path)
-        {
-            self.active_folder_tab = index;
-        } else {
-            self.folder_tabs.push(FolderTab { path: path.clone() });
-            self.active_folder_tab = self.folder_tabs.len() - 1;
-        }
-
-        if self.working_folder.is_none() {
-            self.working_folder = Some(path);
-        }
-
+        self.register_folder_tab(path);
         true
     }
 
-    pub fn close_folder_tab_at(&mut self, index: usize) {
-        if self.folder_tabs.len() <= 1 || index >= self.folder_tabs.len() {
-            return;
+    fn register_folder_tab(&mut self, path: PathBuf) {
+        let index = if let Some(index) = self.folder_tab_index(&path) {
+            index
+        } else {
+            self.folder_tabs.push(FolderTab { path: path.clone() });
+            self.folder_tabs.len() - 1
+        };
+        if self.working_folder.is_none() {
+            self.working_folder = Some(path);
+        }
+        self.select_folder_tab_at(index);
+    }
+
+    fn folder_tab_index(&self, path: &Path) -> Option<usize> {
+        self.folder_tabs
+            .iter()
+            .position(|tab| tab.path.as_path() == path)
+    }
+
+    pub(crate) fn select_folder_tab_at(&mut self, index: usize) {
+        if let Some(tab) = self.folder_tabs.get(index) {
+            self.active_folder_tab = index;
+            self.folder_history.retain(|path| path != &tab.path);
+            self.folder_history.push(tab.path.clone());
+        }
+    }
+
+    pub(crate) fn focused_folder_tab(&self) -> Option<usize> {
+        self.active_document()
+            .and_then(document_folder)
+            .and_then(|folder| self.folder_tab_index(folder))
+            .or_else(|| {
+                (self.active_folder_tab < self.folder_tabs.len()).then_some(self.active_folder_tab)
+            })
+    }
+
+    /// Save the closing folder's modified notes before retiring its tab.
+    /// The desktop caller fences its background writer before entering here.
+    pub fn close_folder_tab_at(&mut self, index: usize) -> Result<bool, String> {
+        let Some(folder) = self.folder_tabs.get(index).map(|tab| tab.path.clone()) else {
+            return Ok(false);
+        };
+        let active_id = self.active_document().map(|document| document.id);
+        let selected = self.active_folder_path().map(Path::to_path_buf);
+        let closing_selected = selected.as_deref() == Some(folder.as_path());
+        let closing: Vec<_> = self
+            .documents
+            .iter()
+            .enumerate()
+            .filter_map(|(i, document)| {
+                // Pathless edits use the current folder for their first save. An
+                // untouched background scratch (e.g. Welcome) needn't be written.
+                let pending_first_save = document.path.is_none()
+                    && closing_selected
+                    && (document.dirty || active_id == Some(document.id));
+                (document_folder(document) == Some(folder.as_path()) || pending_first_save)
+                    .then_some(i)
+            })
+            .collect();
+        for &document in &closing {
+            if !self.documents[document].dirty && self.documents[document].path.is_some() {
+                continue;
+            }
+            let write = self.prepare_write(document, &HashSet::new())?;
+            if write.path.parent() != Some(folder.as_path()) {
+                return Err(format!(
+                    "Save destination moved outside {}",
+                    folder.display()
+                ));
+            }
+            let saved = write.write();
+            if let Err(error) = &saved.result {
+                return Err(error.clone());
+            }
+            if !self.apply_write_result(&saved) || self.documents[document].dirty {
+                return Err(format!(
+                    "Save could not be confirmed for {}",
+                    self.documents[document].title
+                ));
+            }
         }
 
+        let removed: HashSet<_> = closing.iter().map(|i| self.documents[*i].id).collect();
+        self.documents
+            .retain(|document| !removed.contains(&document.id));
+        self.document_history.retain(|id| !removed.contains(id));
         self.folder_tabs.remove(index);
-        if self.active_folder_tab > index {
-            self.active_folder_tab -= 1;
-        } else if self.active_folder_tab >= self.folder_tabs.len() {
-            self.active_folder_tab = self.folder_tabs.len().saturating_sub(1);
+        self.folder_history.retain(|path| path != &folder);
+        self.active_document = self.documents.len();
+        if self.folder_tabs.is_empty() {
+            self.active_folder_tab = 0;
+            self.working_folder = None;
+            return Ok(true);
+        }
+
+        let kept = self
+            .documents
+            .iter()
+            .position(|document| Some(document.id) == active_id);
+        let closing_active_document = active_id.is_some() && kept.is_none();
+        let preferred = if !closing_selected && !closing_active_document {
+            selected.as_deref()
+        } else {
+            kept.and_then(|index| document_folder(&self.documents[index]))
+        };
+        let next = preferred
+            .and_then(|path| self.folder_tab_index(path))
+            .or_else(|| {
+                self.folder_history
+                    .iter()
+                    .rev()
+                    .find_map(|path| self.folder_tab_index(path))
+            })
+            .or_else(|| {
+                self.recent_files
+                    .iter()
+                    .filter_map(|path| path.parent())
+                    .find_map(|path| self.folder_tab_index(path))
+            })
+            .unwrap_or(self.folder_tabs.len() - 1);
+        self.select_folder_tab_at(next);
+        let next_folder = self.folder_tabs[next].path.clone();
+        if self.working_folder.as_ref() == Some(&folder) {
+            self.working_folder = Some(next_folder.clone());
+        }
+        if let Some(kept) = kept {
+            self.active_document = kept;
+        } else if closing_active_document || closing_selected {
+            self.restore_folder_document(&next_folder);
+        }
+        Ok(true)
+    }
+
+    fn restore_folder_document(&mut self, folder: &Path) {
+        let belongs = |document: &Document| document_folder(document) == Some(folder);
+        loop {
+            let candidate = self
+                .document_history
+                .iter()
+                .rev()
+                .find_map(|id| {
+                    self.documents
+                        .iter()
+                        .position(|doc| doc.id == *id && belongs(doc))
+                })
+                .or_else(|| {
+                    self.recent_files
+                        .iter()
+                        .filter(|path| path.parent() == Some(folder))
+                        .find_map(|path| {
+                            self.documents
+                                .iter()
+                                .position(|doc| doc.path.as_ref() == Some(path))
+                        })
+                })
+                .or_else(|| self.documents.iter().rposition(belongs));
+            let Some(index) = candidate else {
+                return;
+            };
+            if self.activate_document_at(index) {
+                return;
+            }
+            // Hydration detaches missing files; try the next open note in this folder.
         }
     }
 
@@ -806,10 +981,6 @@ impl AppState {
     }
 
     fn normalized(mut self) -> Self {
-        if self.documents.is_empty() {
-            self.documents = Self::fresh().documents;
-        }
-
         Document::repair_ids(&mut self.documents);
         let mut owned_paths = std::collections::HashSet::new();
         for document in &mut self.documents {
@@ -829,8 +1000,9 @@ impl AppState {
             }
         }
         self.normalize_folder_tabs();
-
-        if self.active_document >= self.documents.len() {
+        self.document_history
+            .retain(|id| self.documents.iter().any(|doc| doc.id == *id));
+        if self.active_document > self.documents.len() {
             self.active_document = self.documents.len().saturating_sub(1);
         }
 
@@ -862,6 +1034,20 @@ impl AppState {
             });
         }
 
+        // Older revisions could hide a tab without closing its documents.
+        for folder in self.documents.iter().filter_map(document_folder) {
+            if !self
+                .folder_tabs
+                .iter()
+                .any(|tab| tab.path.as_path() == folder)
+            {
+                self.folder_tabs.push(FolderTab {
+                    path: folder.to_path_buf(),
+                });
+            }
+        }
+        self.folder_history
+            .retain(|path| self.folder_tabs.iter().any(|tab| &tab.path == path));
         if self.working_folder.is_none()
             && let Some(folder_tab) = self.folder_tabs.first()
         {
@@ -872,6 +1058,10 @@ impl AppState {
             self.active_folder_tab = self.folder_tabs.len().saturating_sub(1);
         }
     }
+}
+
+fn document_folder(document: &Document) -> Option<&Path> {
+    document.path.as_deref()?.parent()
 }
 
 #[derive(Debug, Default)]
@@ -1160,6 +1350,113 @@ mod tests {
             .unwrap()
             .into_state()
             .normalized()
+    }
+
+    #[test]
+    fn folder_close_restores_folder_and_document_activation_order_not_save_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let notes = temp.path().join("notes");
+        let other = temp.path().join("other");
+        let closing = temp.path().join("closing");
+        for folder in [&notes, &other, &closing] {
+            fs::create_dir(folder).unwrap();
+        }
+        let first = notes.join("First.md");
+        let second = notes.join("Second.md");
+        let unrelated = other.join("Other.md");
+        let current = closing.join("Closing.md");
+        let mut state = AppState::fresh();
+        state.documents.clear();
+        for path in [&first, &second, &unrelated, &current] {
+            fs::write(path, "original").unwrap();
+        }
+        for path in [&first, &second, &unrelated, &first, &current] {
+            assert!(state.open_file(path.to_path_buf()));
+        }
+        state.documents[1].set_content("background edit".into());
+        assert!(state.save_document_at(1).is_some());
+        let mut restored = round_trip(&state);
+        restored
+            .active_document_mut()
+            .unwrap()
+            .set_content("closing edit".into());
+        assert!(restored.close_folder_tab_at(2).unwrap());
+        assert_eq!(fs::read_to_string(&current).unwrap(), "closing edit");
+        let first = first.canonicalize().unwrap();
+        assert_eq!(restored.active_folder_path(), first.parent());
+        assert_eq!(
+            restored.active_document().unwrap().path.as_ref(),
+            Some(&first)
+        );
+        assert_eq!(restored.documents.len(), 3);
+    }
+
+    #[test]
+    fn closing_a_folder_first_saves_its_pathless_active_note_without_overwriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("Draft.md");
+        fs::write(&existing, "existing note").unwrap();
+        let mut state = AppState::fresh();
+        state.documents = vec![Document::scratch("Draft.md", "unsaved draft\r\n")];
+        assert!(state.add_folder_tab(temp.path().to_path_buf()));
+
+        assert!(state.close_folder_tab_at(0).unwrap());
+        assert!(state.active_folder_path().is_none() && state.active_document().is_none());
+        assert_eq!(fs::read(&existing).unwrap(), b"existing note");
+        assert_eq!(
+            fs::read(temp.path().join("Draft-2.md")).unwrap(),
+            b"unsaved draft\r\n"
+        );
+    }
+
+    #[test]
+    fn folder_close_keeps_the_folder_and_dirty_document_when_writing_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Read only.md");
+        fs::write(&path, "on disk").unwrap();
+        let mut state = AppState::fresh();
+        state.documents.clear();
+        assert!(state.open_file(path.clone()));
+        state
+            .active_document_mut()
+            .unwrap()
+            .set_content("must not be lost".into());
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let closed = state.close_folder_tab_at(0);
+        fs::set_permissions(&path, original).unwrap();
+
+        assert!(closed.is_err());
+        assert_eq!(state.folder_tabs.len(), 1);
+        let active = state.active_document().unwrap();
+        assert_eq!(active.content, "must not be lost");
+        assert!(active.dirty);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "on disk");
+    }
+
+    #[test]
+    fn folder_close_does_not_save_or_close_a_nested_folder_with_its_own_tab() {
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child");
+        fs::create_dir(&child).unwrap();
+        let parent_note = temp.path().join("Parent.md");
+        let child_note = child.join("Child.md");
+        fs::write(&parent_note, "parent").unwrap();
+        fs::write(&child_note, "child").unwrap();
+        let mut state = AppState::fresh();
+        assert!(state.open_file(parent_note));
+        assert!(state.open_file(child_note.clone()));
+        state
+            .active_document_mut()
+            .unwrap()
+            .set_content("dirty child".into());
+        assert!(state.close_folder_tab_at(0).unwrap());
+        assert_eq!(state.active_document().unwrap().content, "dirty child");
+        assert!(state.active_document().unwrap().dirty);
+        assert_eq!(fs::read_to_string(&child_note).unwrap(), "child");
+        assert_eq!(state.working_folder, Some(child.canonicalize().unwrap()));
     }
 
     #[test]

@@ -238,8 +238,13 @@ flowchart LR
 On macOS, egui maps command-style shortcuts to the platform command modifier.
 
 The command palette supports case-insensitive/fuzzy search, Up/Down selection,
-Enter to run a command, and Escape to dismiss. `Ctrl+W` closes a **folder tab**,
-not a document; it leaves loaded documents intact and keeps the last folder open.
+Enter to run a command, and Escape to dismiss. On desktop, the **X** closes its
+folder tab, and `Ctrl+W` closes the highlighted folder tab. Velocimd saves the
+folder's edited notes before closing them; if a save fails, the tab and the
+unsaved note stay open. When closing the active folder, Velocimd returns to the
+most recently used remaining folder and its last open note, if it has one. After
+closing the final tab, **Open Folder** in the workspace opens the working-folder
+picker.
 
 Save As refuses destinations already owned by another open document (including
 symlink aliases). Failed writes retain dirty content in session recovery. If a

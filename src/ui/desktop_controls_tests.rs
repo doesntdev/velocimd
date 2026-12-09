@@ -139,7 +139,8 @@ fn chooser_cancel_and_error_preserve_state_and_error_is_visible_and_retryable() 
     );
     assert!(
         app.dialog_error
-            .as_deref()
+            .as_ref()
+            .map(|(_, message)| message.as_str())
             .unwrap()
             .contains("fixture failure")
     );

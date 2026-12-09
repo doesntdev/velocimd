@@ -159,7 +159,7 @@ pub struct VelocimdApp {
     file_name_editor_document_id: Option<u64>,
     file_name_editor_text: String,
     status_message: Option<String>,
-    dialog_error: Option<String>,
+    dialog_error: Option<(&'static str, String)>,
     #[cfg(not(target_arch = "wasm32"))]
     file_dialog_builder: FileDialogBuilder,
     palette_selection: usize,
@@ -224,6 +224,8 @@ impl VelocimdApp {
     }
 
     fn from_state(state: AppState) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let working_folder_prompted = state.restored_session();
         Self {
             state,
             preview_renderer: PreviewRenderer::default(),
@@ -238,7 +240,7 @@ impl VelocimdApp {
             folder_entry_cache: FolderEntryCache::default(),
             theme_applied: true,
             #[cfg(not(target_arch = "wasm32"))]
-            working_folder_prompted: false,
+            working_folder_prompted,
             synced_scroll_y: 0.0,
             editor_sync_geometry: None,
             preview_sync_line: 0,
@@ -302,36 +304,17 @@ impl VelocimdApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn working_folder_gate(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
-        if self.state.active_folder_path().is_some() {
-            return true;
+    fn open_folder_in_workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let bounds = ui.available_rect_before_wrap();
+        self.ui_probe.region("workspace", bounds);
+        let size = egui::vec2(128.0, 34.0).min(bounds.size().max(egui::Vec2::ZERO));
+        let rect = egui::Rect::from_center_size(bounds.center(), size);
+        let response = ui.put(rect, egui::Button::new("Open Folder"));
+        self.ui_probe
+            .control("open-working-folder", &response, false);
+        if response.clicked() {
+            self.run_command(ctx, Command::SelectWorkingFolder);
         }
-
-        let tokens = self.tokens();
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.35);
-            egui::Frame::new()
-                .fill(tokens.panel_bg)
-                .stroke(egui::Stroke::new(1.0_f32, tokens.border))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::same(18))
-                .show(ui, |ui| {
-                    ui.heading(egui::RichText::new("Select a working folder").color(tokens.text));
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "New and edited Markdown files stream into this folder.",
-                        )
-                        .color(tokens.text_muted),
-                    );
-                    ui.add_space(12.0);
-                    if ui.button("Choose folder").clicked() {
-                        self.select_working_folder(ctx);
-                    }
-                });
-        });
-
-        false
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -1251,6 +1234,17 @@ impl VelocimdApp {
         }
     }
 
+    fn app_body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.top_bar(ui, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.state.active_folder_path().is_none() {
+            self.command_bar(ui, ctx);
+            self.open_folder_in_workspace(ui, ctx);
+            return;
+        }
+        self.workspace(ui, ctx);
+    }
+
     fn workspace(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         self.state
@@ -1366,6 +1360,11 @@ impl VelocimdApp {
             Command::NewTab => self.create_markdown_file(ctx),
             Command::SelectWorkingFolder => self.select_working_folder(ctx),
             Command::OpenFile => self.open_file(ctx),
+            Command::CloseFolderTab => {
+                if let Some(index) = self.state.focused_folder_tab() {
+                    self.close_folder_tab(ctx, index);
+                }
+            }
             Command::SaveFile => {
                 self.request_document_save(ctx, true);
                 self.persist_state();
@@ -1437,7 +1436,7 @@ impl VelocimdApp {
             Err(error) => {
                 let message = format!("Could not {operation}: {error}");
                 log::error!("{message}; {error:?}");
-                self.dialog_error = Some(message);
+                self.dialog_error = Some(("File dialog failed", message));
                 ctx.request_repaint();
                 None
             }
@@ -1445,13 +1444,13 @@ impl VelocimdApp {
     }
 
     fn show_dialog_error(&mut self, ctx: &egui::Context) {
-        let Some(message) = self.dialog_error.clone() else {
+        let Some((title, message)) = self.dialog_error.as_ref() else {
             return;
         };
         let response = egui::Modal::new(egui::Id::new("file_dialog_error")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading("File dialog failed");
-            ui.colored_label(self.tokens().danger, message);
+            ui.heading(*title);
+            ui.colored_label(self.tokens().danger, message.as_str());
             ui.button("OK").clicked()
         });
         if response.inner || response.should_close() {
@@ -1501,6 +1500,40 @@ impl VelocimdApp {
                 self.status_message = Some("Could not use working folder".to_string());
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn close_folder_tab(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(folder) = self
+            .state
+            .folder_tabs
+            .get(index)
+            .map(|tab| tab.path.clone())
+        else {
+            return;
+        };
+        self.finish_background_writes();
+        let before = self.state.active_document().map(|doc| doc.id);
+        match self.state.close_folder_tab_at(index) {
+            Ok(true) => {
+                self.working_folder_prompted = true;
+                if self.state.active_document().map(|doc| doc.id) != before {
+                    self.reset_scroll_sync();
+                    self.preview_clipboard = Default::default();
+                    self.file_name_editor_document_id = None;
+                }
+                self.status_message = Some(format!("Closed {}", short_path(&folder)));
+            }
+            Ok(false) => return,
+            Err(error) => {
+                let message = format!("{}: {error}", short_path(&folder));
+                log::warn!("Could not close {message}");
+                self.dialog_error = Some(("Could not close folder", message));
+            }
+        }
+        self.folder_entry_cache.invalidate(&folder);
+        self.persist_state();
+        ctx.request_repaint();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1650,15 +1683,7 @@ impl App for VelocimdApp {
         egui::Frame::central_panel(ui.style())
             .fill(tokens.app_bg)
             .inner_margin(egui::Margin::same(APP_PADDING))
-            .show(ui, |ui| {
-                #[cfg(not(target_arch = "wasm32"))]
-                if !self.working_folder_gate(ui, &ctx) {
-                    return;
-                }
-
-                self.top_bar(ui, &ctx);
-                self.workspace(ui, &ctx);
-            });
+            .show(ui, |ui| self.app_body(ui, &ctx));
         self.command_palette(&ctx);
         self.show_dialog_error(&ctx);
         self.finish_ui_probe(&ctx);
